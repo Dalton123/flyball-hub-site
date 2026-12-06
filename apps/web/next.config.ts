@@ -13,6 +13,10 @@ const withBundleAnalyzer = bundleAnalyzer({
   enabled: process.env.ANALYZE === "true",
 });
 
+const studioOrigin = process.env.NEXT_PUBLIC_SANITY_STUDIO_URL
+  ? new URL(process.env.NEXT_PUBLIC_SANITY_STUDIO_URL).origin
+  : undefined;
+
 const nextConfig: NextConfig = {
   transpilePackages: ["@workspace/ui"],
   experimental: {
@@ -30,6 +34,8 @@ const nextConfig: NextConfig = {
     fetches: {},
   },
   images: {
+    // Sanity images use its CDN for resizing. Local images are pre-optimized assets.
+    unoptimized: true,
     minimumCacheTTL: 31536000,
     remotePatterns: [
       {
@@ -43,14 +49,21 @@ const nextConfig: NextConfig = {
     return [
       {
         source: "/:path*",
+        has: [{ type: "host", value: ".*\\.workers\\.dev" }],
+        headers: [{ key: "X-Robots-Tag", value: "noindex, nofollow" }],
+      },
+      {
+        source: "/:path*",
         headers: [
           {
             key: "Strict-Transport-Security",
             value: "max-age=31536000; includeSubDomains; preload",
           },
           {
-            key: "X-Frame-Options",
-            value: "DENY",
+            key: "Content-Security-Policy",
+            value: studioOrigin
+              ? `frame-ancestors 'self' ${studioOrigin}`
+              : "frame-ancestors 'none'",
           },
           {
             key: "X-Content-Type-Options",

@@ -14,8 +14,6 @@ import {
   getSlugPageOGData,
 } from "./og-data";
 
-export const runtime = "edge";
-
 const OG_WIDTH = 1200;
 const OG_HEIGHT = 630;
 

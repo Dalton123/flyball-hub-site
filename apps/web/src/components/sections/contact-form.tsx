@@ -41,6 +41,22 @@ export function ContactForm({
     }
   }, [state.success]);
 
+  if (process.env.NEXT_PUBLIC_STATIC_SITE === "true") {
+    return (
+      <section id="contact" className="bg-background px-4 py-16 md:py-24">
+        <div className="container mx-auto max-w-3xl text-center">
+          <h2 className="mb-4 text-3xl font-semibold tracking-tight sm:text-4xl">
+            {title}
+          </h2>
+          {subTitle && <RichText richText={subTitle} className="mb-6" />}
+          <Button asChild className="mt-4">
+            <a href="mailto:flyballhub@gmail.com">Email Flyball Hub</a>
+          </Button>
+        </div>
+      </section>
+    );
+  }
+
   return (
     <section ref={ref} id="contact" className="bg-background px-4 py-16 md:py-24">
       <div className="container mx-auto max-w-3xl">

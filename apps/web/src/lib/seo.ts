@@ -54,6 +54,10 @@ const siteConfig: SiteConfig = {
 };
 
 function generateOgImageUrl(params: OgImageParams = {}): string {
+  if (process.env.NEXT_PUBLIC_STATIC_SITE === "true") {
+    return `${getBaseUrl()}/Flyball-Hub-Logo.png`;
+  }
+
   const { type, id } = params;
   const searchParams = new URLSearchParams();
 
@@ -123,6 +127,8 @@ export function getSEOMetadata(page: PageSeoData = {}): Metadata {
       type: contentType,
       id: contentId,
     });
+  const usesStaticOgLogo =
+    process.env.NEXT_PUBLIC_STATIC_SITE === "true" && !ogImageUrl;
 
   const fullTitle =
     defaultTitle === siteConfig.title ||
@@ -157,8 +163,8 @@ export function getSEOMetadata(page: PageSeoData = {}): Metadata {
       images: [
         {
           url: ogImage,
-          width: 1200,
-          height: 630,
+          width: usesStaticOgLogo ? 700 : 1200,
+          height: usesStaticOgLogo ? 700 : 630,
           alt: defaultTitle,
           secureUrl: ogImage,
         },

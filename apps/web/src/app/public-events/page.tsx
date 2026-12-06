@@ -4,7 +4,7 @@ import type { PublicEvent } from "@/components/sections/public-event-card";
 import { PublicEventList } from "@/components/sections/public-event-list";
 import { PublicEventsHero } from "@/components/sections/public-events-hero";
 
-export const dynamic = "force-dynamic";
+const isStaticSite = process.env.NEXT_PUBLIC_STATIC_SITE === "true";
 
 export const metadata: Metadata = {
   title: "Public Flyball Events | Flyball Hub",
@@ -153,7 +153,7 @@ async function fetchEvents(
     const response = await fetch(
       `${getAppBaseUrl()}/api/v1/public-events?status=${status}&limit=${limit}`,
       {
-        cache: "no-store",
+        cache: isStaticSite ? "force-cache" : "no-store",
       },
     );
 
@@ -201,6 +201,14 @@ export default async function PublicEventsPage() {
         liveCount={liveEvents.length}
         upcomingCount={upcomingEvents.length}
       />
+      {isStaticSite && (
+        <p className="container mx-auto px-4 pt-6 text-sm text-muted-foreground">
+          These listings reflect the last website update.{" "}
+          <a className="underline" href={getAppBaseUrl()}>
+            Open Flyball Hub for the latest events.
+          </a>
+        </p>
+      )}
       <PublicEventList
         liveEvents={liveEvents}
         upcomingEvents={upcomingEvents}

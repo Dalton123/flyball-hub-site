@@ -2,8 +2,6 @@
 
 import { Resend } from "resend";
 
-const resend = new Resend(process.env.RESEND_API_KEY);
-
 export type ContactFormState = {
   success?: boolean;
   error?: string;
@@ -78,6 +76,7 @@ export async function submitContactForm(
     }
 
     // Send email via Resend
+    const resend = new Resend(process.env.RESEND_API_KEY);
     const { data, error } = await resend.emails.send({
       from: "Flyball Hub <onboarding@resend.dev>", // Using Resend's test domain - verify flyballhub.com in Resend to use contact@flyballhub.com
       to: ["flyballhub@gmail.com"],

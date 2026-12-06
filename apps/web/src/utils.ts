@@ -10,6 +10,10 @@ export function assertValue<T>(v: T | undefined, errorMessage: string): T {
 }
 
 export const getBaseUrl = () => {
+  if (process.env.NEXT_PUBLIC_SITE_URL) {
+    return new URL(process.env.NEXT_PUBLIC_SITE_URL).origin;
+  }
+
   // Always use the production domain in production environment
   if (process.env.VERCEL_ENV === "production") {
     return "https://www.flyballhub.com";

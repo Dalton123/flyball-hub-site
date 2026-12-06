@@ -41,6 +41,7 @@ export default async function RootLayout({
 }>) {
   preconnect("https://cdn.sanity.io");
   const nav = await getNavigationData();
+  const isStaticSite = process.env.NEXT_PUBLIC_STATIC_SITE === "true";
   return (
     <html lang="en" suppressHydrationWarning>
       <head suppressHydrationWarning>
@@ -77,9 +78,9 @@ export default async function RootLayout({
           <Suspense fallback={<FooterSkeleton />}>
             <FooterServer />
           </Suspense>
-          <SanityLive />
+          {!isStaticSite && <SanityLive />}
           <CombinedJsonLd includeWebsite includeOrganization />
-          {(await draftMode()).isEnabled && (
+          {!isStaticSite && (await draftMode()).isEnabled && (
             <>
               <PreviewBar />
               <VisualEditing />

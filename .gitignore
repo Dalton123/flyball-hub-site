@@ -20,6 +20,10 @@ coverage
 
 # Vercel
 .vercel
+.open-next/
+.wrangler/
+.dev.vars*
+.static-site/
 
 # Build Outputs
 .next/
