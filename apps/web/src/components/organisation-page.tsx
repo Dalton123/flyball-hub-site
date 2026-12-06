@@ -49,7 +49,11 @@ export function OrganisationPage({ organisation }: OrganisationPageProps) {
   const verifiedDate = formatDate(lastVerifiedAt);
 
   return (
-    <main className="container mx-auto px-4 pb-16 md:px-6 md:pb-24">
+    <main
+      id="main-content"
+      tabIndex={-1}
+      className="container mx-auto px-4 pb-16 md:px-6 md:pb-24"
+    >
       <header className="py-8 md:py-12">
         <div className="grid items-center gap-8 lg:grid-cols-[minmax(0,1fr)_minmax(360px,0.85fr)] lg:gap-12">
           <div>

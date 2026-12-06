@@ -54,13 +54,13 @@ const render = (props = {}) =>
 test("default PageBuilder retains its original main landmark and child order", () => {
   assert.equal(
     render(),
-    '<main id="main-content" class="flex flex-col bg-background" data-sanity="sanity-attribute" aria-label="Page content"><div class="w-full" data-sanity="sanity-attribute"><section>Hero</section></div><div class="w-full" data-sanity="sanity-attribute"><section>Block</section></div></main>',
+    '<main id="main-content" tabindex="-1" class="flex flex-col bg-background" data-sanity="sanity-attribute" aria-label="Page content"><div class="w-full" data-sanity="sanity-attribute"><section>Hero</section></div><div class="w-full" data-sanity="sanity-attribute"><section>Block</section></div></main>',
   );
 });
 test("embedded builder emits no duplicate landmark or skip target", () => {
   const html = render({ as: "div" });
   assert.ok(html.startsWith('<div class="flex flex-col bg-background"'));
-  assert.doesNotMatch(html, /<main|main-content|aria-label/);
+  assert.doesNotMatch(html, /<main|main-content|tabindex|aria-label/);
 });
 test("home insertion follows only the selected product block", () => {
   const html = render({

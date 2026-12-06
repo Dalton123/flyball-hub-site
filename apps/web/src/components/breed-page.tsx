@@ -32,7 +32,11 @@ export function BreedPage({ breed }: BreedPageProps) {
     breed;
 
   return (
-    <div className="container mx-auto px-4 pb-8 md:pb-16">
+    <main
+      id="main-content"
+      tabIndex={-1}
+      className="container mx-auto px-4 pb-8 md:pb-16"
+    >
       {/* Hero Section */}
       <header className="mb-12">
         <div className="grid gap-8 lg:grid-cols-2 lg:items-center">
@@ -52,12 +56,8 @@ export function BreedPage({ breed }: BreedPageProps) {
 
           {/* Content */}
           <div className="order-2 lg:order-1">
-            <h1 className="text-4xl font-bold md:text-5xl mb-4">
-              {name}
-            </h1>
-            <p className="text-xl text-muted-foreground mb-4">
-              {verdict}
-            </p>
+            <h1 className="text-4xl font-bold md:text-5xl mb-4">{name}</h1>
+            <p className="text-xl text-muted-foreground mb-4">{verdict}</p>
             <StarRating rating={verdictRating} />
           </div>
         </div>
@@ -66,7 +66,7 @@ export function BreedPage({ breed }: BreedPageProps) {
       {/* Main Content Grid */}
       <div className="grid gap-8 lg:grid-cols-[1fr_300px]">
         {/* Main Column */}
-        <main>
+        <div>
           {/* Pros/Cons Section */}
           <BreedProsCons pros={pros} cons={cons} className="mb-8" />
 
@@ -76,13 +76,13 @@ export function BreedPage({ breed }: BreedPageProps) {
               <RichText richText={richText} />
             </div>
           )}
-        </main>
+        </div>
 
         {/* Sidebar */}
         <aside className="lg:sticky lg:top-24 lg:self-start">
           <BreedStatsCard stats={stats} />
         </aside>
       </div>
-    </div>
+    </main>
   );
 }

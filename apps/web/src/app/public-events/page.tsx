@@ -196,7 +196,7 @@ export default async function PublicEventsPage() {
   const { data: upcomingEvents, error: upcomingError } = upcomingResult;
 
   return (
-    <main className="bg-background">
+    <main id="main-content" tabIndex={-1} className="bg-background">
       <PublicEventsHero
         liveCount={liveEvents.length}
         upcomingCount={upcomingEvents.length}

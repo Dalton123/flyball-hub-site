@@ -1,3 +1,4 @@
+import Link from "next/link";
 import { notFound } from "next/navigation";
 
 import { Breadcrumbs } from "@/components/breadcrumbs";
@@ -22,6 +23,13 @@ import {
 import { getSEOMetadata } from "@/lib/seo";
 import type { BlogCardProps } from "@/types";
 
+const expiredOffer = {
+  slug: "flyball-hub-premium-august-offer-2026",
+  title: "Flyball Hub Premium August 2026 offer (ended)",
+  description:
+    "This promotion ended on 31 August 2026. Eligible new teams received 50% off their first three monthly Premium payments.",
+};
+
 const blogDateFormatter = new Intl.DateTimeFormat(undefined, {
   year: "numeric",
   month: "long",
@@ -34,7 +42,18 @@ async function fetchBlogSlugPageData(slug: string) {
     { slug: `/blog/${slug}` },
     { next: { revalidate: 300, tags: ["blog"] } },
   );
-  return { data };
+  if (!data || slug !== expiredOffer.slug) return { data };
+
+  return {
+    data: {
+      ...data,
+      title: expiredOffer.title,
+      description: expiredOffer.description,
+      seoTitle: expiredOffer.title,
+      seoDescription: expiredOffer.description,
+      richText: [],
+    },
+  };
 }
 
 async function fetchBlogPaths() {
@@ -58,11 +77,7 @@ export async function generateMetadata({
   params: Promise<{ slug: string }>;
 }) {
   const { slug } = await params;
-  const data = await client.fetch(
-    queryBlogSlugPageData,
-    { slug: `/blog/${slug}` },
-    { next: { revalidate: 300 } },
-  );
+  const { data } = await fetchBlogSlugPageData(slug);
   return getSEOMetadata(
     data
       ? {
@@ -116,6 +131,7 @@ export default async function BlogSlugPage({
   const relatedPosts = getRandomPosts(allPosts as BlogCardProps[] | null, 2);
   const { title, description, image, richText, authors, publishedAt } =
     data ?? {};
+  const offerEnded = slug === expiredOffer.slug;
 
   const breadcrumbs = [
     { name: "Home", url: "/" },
@@ -140,10 +156,18 @@ export default async function BlogSlugPage({
       )}
       <Breadcrumbs items={breadcrumbs} className="mb-8" />
       <div className="grid grid-cols-1 gap-8 lg:grid-cols-[1fr_300px]">
-        <main className="min-w-0">
+        <main id="main-content" tabIndex={-1} className="min-w-0">
           <header className="mb-8">
             <h1 className="mt-2 text-4xl font-bold">{title}</h1>
             <p className="mt-4 text-lg text-muted-foreground">{description}</p>
+            {offerEnded && (
+              <Link
+                href="/pricing"
+                className="mt-3 inline-block font-medium text-primary underline underline-offset-4"
+              >
+                See current Flyball Hub plans and pricing
+              </Link>
+            )}
             {authors && (
               <div className="mt-6 flex items-center gap-x-4">
                 <div className="text-sm">
@@ -165,7 +189,7 @@ export default async function BlogSlugPage({
               </div>
             )}
           </header>
-          {image && (
+          {image && !offerEnded && (
             <div className="mb-12">
               <SanityImage
                 image={image}

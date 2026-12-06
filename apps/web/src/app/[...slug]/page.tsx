@@ -76,12 +76,16 @@ export default async function SlugPage({
     pageBuilder.some((block: { _type: string }) => block._type === "hero");
 
   return !Array.isArray(pageBuilder) || pageBuilder?.length === 0 ? (
-    <div className="flex flex-col items-center justify-center min-h-[50vh] text-center p-4">
+    <main
+      id="main-content"
+      tabIndex={-1}
+      className="flex flex-col items-center justify-center min-h-[50vh] text-center p-4"
+    >
       <h1 className="text-2xl font-semibold mb-4 capitalize">{title}</h1>
       <p className="text-muted-foreground mb-6">
         This page has no content blocks yet.
       </p>
-    </div>
+    </main>
   ) : (
     <>
       {!hasHeroBlock && title && <h1 className="sr-only">{title}</h1>}

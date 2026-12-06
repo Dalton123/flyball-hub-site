@@ -13,7 +13,7 @@ export async function generateMetadata() {
   const result = await client.fetch(
     queryBlogIndexPageData,
     {},
-    { next: { revalidate: 300, tags: ["blogIndex"] } }
+    { next: { revalidate: 300, tags: ["blogIndex"] } },
   );
   return getSEOMetadata(
     result
@@ -32,7 +32,7 @@ export default async function BlogIndexPage() {
   const result = await client.fetch(
     queryBlogIndexPageData,
     {},
-    { next: { revalidate: 300, tags: ["blog", "blogIndex"] } }
+    { next: { revalidate: 300, tags: ["blog", "blogIndex"] } },
   );
 
   if (!result) notFound();
@@ -54,7 +54,11 @@ export default async function BlogIndexPage() {
 
   if (!blogs.length) {
     return (
-      <main className="container my-16 mx-auto px-4 md:px-6">
+      <main
+        id="main-content"
+        tabIndex={-1}
+        className="container my-16 mx-auto px-4 md:px-6"
+      >
         <BlogHeader title={title} description={description} />
         <div className="text-center py-12">
           <p className="text-muted-foreground">
@@ -62,7 +66,12 @@ export default async function BlogIndexPage() {
           </p>
         </div>
         {pageBuilder && pageBuilder.length > 0 && (
-          <PageBuilder pageBuilder={pageBuilder} id={_id} type={_type} />
+          <PageBuilder
+            as="div"
+            pageBuilder={pageBuilder}
+            id={_id}
+            type={_type}
+          />
         )}
       </main>
     );
@@ -81,7 +90,7 @@ export default async function BlogIndexPage() {
     : blogs;
 
   return (
-    <main className="bg-background">
+    <main id="main-content" tabIndex={-1} className="bg-background">
       <div className="container my-16 mx-auto px-4 md:px-6">
         <BlogHeader title={title} description={description} />
 
@@ -103,7 +112,7 @@ export default async function BlogIndexPage() {
       </div>
 
       {pageBuilder && pageBuilder.length > 0 && (
-        <PageBuilder pageBuilder={pageBuilder} id={_id} type={_type} />
+        <PageBuilder as="div" pageBuilder={pageBuilder} id={_id} type={_type} />
       )}
     </main>
   );

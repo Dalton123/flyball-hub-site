@@ -53,7 +53,9 @@ export default async function RootLayout({
           strategy="afterInteractive"
         />
       </head>
-      <body className={`${fontSans.variable} font-sans antialiased`}>
+      <body
+        className={`${fontSans.variable} font-sans antialiased [&_#main-content]:scroll-mt-20`}
+      >
         <Script
           src="https://www.googletagmanager.com/gtag/js?id=G-TJ9VYF25SX"
           strategy="lazyOnload"

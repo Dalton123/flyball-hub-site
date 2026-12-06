@@ -67,7 +67,7 @@ export default async function OrganisationsIndexPage() {
   ];
 
   return (
-    <main className="bg-background">
+    <main id="main-content" tabIndex={-1} className="bg-background">
       <BreadcrumbJsonLd items={breadcrumbs} />
       <section className="relative overflow-hidden py-12 md:py-20">
         <BackgroundPattern pattern="tennis-balls" opacity={0.025} />
@@ -116,6 +116,7 @@ export default async function OrganisationsIndexPage() {
 
       {data?.pageBuilder && data.pageBuilder.length > 0 && (
         <PageBuilder
+          as="div"
           pageBuilder={data.pageBuilder}
           id={data._id}
           type={data._type}

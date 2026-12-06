@@ -42,7 +42,7 @@ export default async function SitemapIndexPage() {
   const blogs = (data?.blogs ?? []) as SitemapBlog[];
 
   return (
-    <main className="bg-background">
+    <main id="main-content" tabIndex={-1} className="bg-background">
       <div className="container my-16 mx-auto px-4 md:px-6">
         <header className="mb-12">
           <h1 className="text-3xl font-bold tracking-tight sm:text-4xl">

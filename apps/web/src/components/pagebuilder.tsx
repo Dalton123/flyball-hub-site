@@ -328,6 +328,7 @@ export function PageBuilder({
   return (
     <Container
       id={Container === "main" ? "main-content" : undefined}
+      tabIndex={Container === "main" ? -1 : undefined}
       className="flex flex-col bg-background"
       data-sanity={containerDataAttribute}
       aria-label={Container === "main" ? "Page content" : undefined}

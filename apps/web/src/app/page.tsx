@@ -35,12 +35,18 @@ export default async function Page() {
   const { data: homePageData } = await fetchHomePageData();
 
   if (!homePageData) {
-    return <div>No home page data</div>;
+    return (
+      <main id="main-content" tabIndex={-1}>
+        No home page data
+      </main>
+    );
   }
 
   const { _id, _type, pageBuilder } = homePageData ?? {};
 
-  const blocks = pageBuilder ?? [];
+  const blocks = (pageBuilder ?? []).filter(
+    (block) => block._key !== "august-premium-offer-20260805",
+  );
   const productBlock = blocks.find((block) => block._type === "appPromo");
   const pricingLink = (
     <section
@@ -75,6 +81,8 @@ export default async function Page() {
       }}
     />
   ) : (
-    <main id="main-content">{pricingLink}</main>
+    <main id="main-content" tabIndex={-1}>
+      {pricingLink}
+    </main>
   );
 }
