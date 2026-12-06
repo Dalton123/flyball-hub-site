@@ -4,7 +4,7 @@ import { Button } from "@workspace/ui/components/button";
 import { cn } from "@workspace/ui/lib/utils";
 import { ChevronDown, Menu, X } from "lucide-react";
 import Link from "next/link";
-import { useEffect, useState } from "react";
+import { useCallback, useEffect, useId, useRef, useState } from "react";
 import useSWR from "swr";
 
 import type {
@@ -129,38 +129,79 @@ function DesktopColumnLink({
   );
 }
 
-function MobileMenu({ navbarData, settingsData }: NavigationData) {
+function MobileMenu({ navbarData }: Pick<NavigationData, "navbarData">) {
   const [isOpen, setIsOpen] = useState(false);
   const [openDropdown, setOpenDropdown] = useState<string | null>(null);
+  const menuId = useId();
+  const toggleRef = useRef<HTMLButtonElement>(null);
 
   function toggleDropdown(key: string) {
     setOpenDropdown(openDropdown === key ? null : key);
   }
 
-  function closeMenu() {
+  const closeMenu = useCallback(() => {
     setIsOpen(false);
     setOpenDropdown(null);
-  }
+  }, []);
+
+  useEffect(() => {
+    if (!isOpen) return;
+
+    function handleEscape(event: KeyboardEvent) {
+      if (event.key !== "Escape" || event.defaultPrevented) return;
+
+      event.preventDefault();
+      closeMenu();
+      toggleRef.current?.focus();
+    }
+
+    document.addEventListener("keydown", handleEscape);
+    return () => document.removeEventListener("keydown", handleEscape);
+  }, [isOpen, closeMenu]);
 
   const { columns, buttons } = navbarData || {};
-  const { logo, siteTitle } = settingsData || {};
 
   return (
-    <>
+    <div
+      className="flex md:hidden"
+      onBlur={(event) => {
+        if (
+          isOpen &&
+          event.relatedTarget &&
+          !event.currentTarget.contains(event.relatedTarget)
+        ) {
+          closeMenu();
+        }
+      }}
+    >
       {/* Mobile menu button */}
       <Button
+        ref={toggleRef}
+        type="button"
         variant="ghost"
         size="icon"
-        className="md:hidden"
-        onClick={() => setIsOpen(!isOpen)}
+        aria-controls={menuId}
+        aria-expanded={isOpen}
+        onClick={(event) => {
+          if (isOpen) {
+            closeMenu();
+            return;
+          }
+          event.currentTarget.focus();
+          setIsOpen(true);
+        }}
       >
         {isOpen ? <X className="size-4" /> : <Menu className="size-4" />}
         <span className="sr-only">Toggle menu</span>
       </Button>
 
-      {/* Mobile menu overlay */}
-      {isOpen && (
-        <div className="fixed inset-0 top-16 z-50 bg-background/80 backdrop-blur-sm md:hidden">
+      <nav
+        id={menuId}
+        aria-label="Mobile navigation"
+        hidden={!isOpen}
+        className="fixed inset-0 top-16 z-50 bg-background/80 backdrop-blur-sm"
+      >
+        {isOpen && (
           <div className="fixed left-0 top-16 h-[calc(100vh-4rem)] w-full border-r bg-background p-6 shadow-lg">
             <div className="grid gap-6">
               {/* Navigation items */}
@@ -184,6 +225,8 @@ function MobileMenu({ navbarData, settingsData }: NavigationData) {
                     return (
                       <div key={column._key} className="grid gap-2">
                         <button
+                          type="button"
+                          aria-expanded={isDropdownOpen}
                           onClick={() => toggleDropdown(column._key)}
                           className="flex items-center justify-between py-2 text-sm font-medium transition-colors hover:text-primary"
                         >
@@ -227,9 +270,9 @@ function MobileMenu({ navbarData, settingsData }: NavigationData) {
               </div>
             </div>
           </div>
-        </div>
-      )}
-    </>
+        )}
+      </nav>
+    </div>
   );
 }
 
@@ -365,7 +408,7 @@ export function Navbar({
           </div>
 
           {/* Mobile Menu */}
-          <MobileMenu navbarData={navbarData} settingsData={settingsData} />
+          <MobileMenu navbarData={navbarData} />
         </div>
       </div>
 
