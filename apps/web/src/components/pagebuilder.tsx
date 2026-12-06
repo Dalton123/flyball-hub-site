@@ -138,6 +138,7 @@ type PageBuilderBlock = NonNullable<
 >[number];
 
 export interface PageBuilderProps {
+  heading?: string;
   readonly pageBuilder?: PageBuilderBlock[];
   readonly id: string;
   readonly type: string;
@@ -308,6 +309,7 @@ function useBlockRenderer(id: string, type: string) {
  */
 export function PageBuilder({
   pageBuilder: initialBlocks = [],
+  heading,
   id,
   type,
   as: Container = "main",
@@ -333,6 +335,7 @@ export function PageBuilder({
       data-sanity={containerDataAttribute}
       aria-label={Container === "main" ? "Page content" : undefined}
     >
+      {heading && <h1 className="sr-only">{heading}</h1>}
       {blocks.map((block, index) => (
         <Fragment key={`${block._type}-${block._key}`}>
           {renderBlock(block, index)}

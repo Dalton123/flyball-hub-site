@@ -1,6 +1,7 @@
 import Link from "next/link";
 
 import { PageBuilder } from "@/components/pagebuilder";
+import { ChristmasPremiumOffer } from "@/components/sections/christmas-premium-offer";
 import { sanityFetch } from "@/lib/sanity/live";
 import { queryHomePageData } from "@/lib/sanity/query";
 import { getSEOMetadata } from "@/lib/seo";
@@ -77,11 +78,17 @@ export default async function Page() {
       type={_type}
       afterBlock={{
         key: (productBlock ?? blocks[blocks.length - 1])!._key,
-        content: pricingLink,
+        content: (
+          <>
+            <ChristmasPremiumOffer />
+            {pricingLink}
+          </>
+        ),
       }}
     />
   ) : (
     <main id="main-content" tabIndex={-1}>
+      <ChristmasPremiumOffer />
       {pricingLink}
     </main>
   );

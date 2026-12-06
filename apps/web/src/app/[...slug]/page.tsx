@@ -1,11 +1,46 @@
+import { stegaClean } from "next-sanity";
 import { notFound } from "next/navigation";
 
 import { PageBuilder } from "@/components/pagebuilder";
+import { ChristmasPremiumOffer } from "@/components/sections/christmas-premium-offer";
 import { getMarketingPageTitle } from "@/lib/marketing-page-title";
 import { client } from "@/lib/sanity/client";
 import { sanityFetch } from "@/lib/sanity/live";
 import { querySlugPageData, querySlugPagePaths } from "@/lib/sanity/query";
 import { getSEOMetadata } from "@/lib/seo";
+import type { PagebuilderType } from "@/types";
+
+const augustPricingSentence =
+  /Eligible new teams that join by 31 August can get monthly Premium for £2\.99 a month for their first three months, then £5\.99 a month\. ?/;
+
+function removeAugustHeroCopy(
+  block: PagebuilderType<"hero">,
+): PagebuilderType<"hero"> {
+  return {
+    ...block,
+    badge:
+      stegaClean(block.badge) === "August Premium offer"
+        ? undefined
+        : block.badge,
+    richText:
+      block.richText?.map((paragraph) => {
+        if (
+          paragraph._type !== "block" ||
+          paragraph._key !== "pricing-hero-copy-20260805"
+        ) {
+          return paragraph;
+        }
+
+        return {
+          ...paragraph,
+          children: paragraph.children?.map((span) => ({
+            ...span,
+            text: span.text?.replace(augustPricingSentence, ""),
+          })),
+        };
+      }) ?? null,
+  };
+}
 
 async function fetchSlugPageData(slug: string, stega = true) {
   return await sanityFetch({
@@ -71,11 +106,28 @@ export default async function SlugPage({
   }
 
   const { title, pageBuilder, _id, _type } = pageData ?? {};
-  const hasHeroBlock =
-    Array.isArray(pageBuilder) &&
-    pageBuilder.some((block: { _type: string }) => block._type === "hero");
+  const isPricing = slugString === "pricing";
+  const pageBlocks = Array.isArray(pageBuilder) ? pageBuilder : [];
+  const blocks = isPricing
+    ? pageBlocks
+        .filter(
+          (block) =>
+            !(
+              block._type === "cta" &&
+              block._key === "71c20c3fbfd3" &&
+              stegaClean(block.title) === "Save 50% on Premium this August"
+            ),
+        )
+        .map((block) =>
+          block._type === "hero" && block._key === "42825481287a"
+            ? removeAugustHeroCopy(block)
+            : block,
+        )
+    : pageBlocks;
+  const heroBlock = blocks.find((block) => block._type === "hero");
+  const offerAfter = isPricing ? (heroBlock ?? blocks[0]) : undefined;
 
-  return !Array.isArray(pageBuilder) || pageBuilder?.length === 0 ? (
+  return !blocks.length ? (
     <main
       id="main-content"
       tabIndex={-1}
@@ -87,9 +139,17 @@ export default async function SlugPage({
       </p>
     </main>
   ) : (
-    <>
-      {!hasHeroBlock && title && <h1 className="sr-only">{title}</h1>}
-      <PageBuilder pageBuilder={pageBuilder} id={_id} type={_type} />
-    </>
+    <PageBuilder
+      pageBuilder={blocks}
+      id={_id}
+      type={_type}
+      heading={(!heroBlock && title) || undefined}
+      afterBlock={
+        offerAfter && {
+          key: offerAfter._key,
+          content: <ChristmasPremiumOffer />,
+        }
+      }
+    />
   );
 }

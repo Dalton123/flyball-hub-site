@@ -27,7 +27,7 @@ const expiredOffer = {
   slug: "flyball-hub-premium-august-offer-2026",
   title: "Flyball Hub Premium August 2026 offer (ended)",
   description:
-    "This promotion ended on 31 August 2026. Eligible new teams received 50% off their first three monthly Premium payments.",
+    "This promotion ended on 31 August 2026. Eligible new teams could get 50% off their first three monthly Premium payments.",
 };
 
 const blogDateFormatter = new Intl.DateTimeFormat(undefined, {
