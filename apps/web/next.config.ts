@@ -82,12 +82,21 @@ const nextConfig: NextConfig = {
     ];
   },
   async redirects() {
-    const redirects = await client.fetch(queryRedirects);
-    return redirects.map((redirect: SanityRedirect) => ({
+    const sanityRedirects = await client.fetch<SanityRedirect[]>(queryRedirects);
+    const redirects = sanityRedirects.map((redirect) => ({
       source: redirect.source,
       destination: redirect.destination,
       permanent: redirect.permanent ?? false,
     }));
+    const legacyTrainingPath = "/blog/flyball-training";
+    if (!redirects.some(({ source }) => source === legacyTrainingPath)) {
+      redirects.push({
+        source: legacyTrainingPath,
+        destination: "/dogs-and-training-basics",
+        permanent: true,
+      });
+    }
+    return redirects;
   },
 };
 
