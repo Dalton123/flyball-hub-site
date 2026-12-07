@@ -1,12 +1,19 @@
 "use client";
 
-import { type ComponentProps, type ComponentType, useMemo, useRef } from "react";
+import {
+  type ComponentProps,
+  type ComponentType,
+  useEffect,
+  useMemo,
+  useRef,
+} from "react";
 import GlobeRenderer, { type GlobeMethods } from "react-globe.gl";
 import { Color, MeshPhongMaterial } from "three";
 
-// The library documents this option but omits it from its TypeScript props.
+// The library documents these options but omits them from its TypeScript props.
 type GlobeProps = ComponentProps<typeof GlobeRenderer> & {
   animateIn?: boolean;
+  waitForGlobeReady?: boolean;
 };
 const Globe: ComponentType<GlobeProps> = GlobeRenderer;
 
@@ -55,21 +62,18 @@ export function InteractiveGlobe({
     [],
   );
 
-  function handleGlobeReady() {
-    // The globe can signal readiness before React assigns its imperative ref.
-    requestAnimationFrame(() => {
-      const globe = globeRef.current;
-      if (!globe) return;
+  useEffect(() => {
+    const globe = globeRef.current;
+    if (!globe) return;
 
-      const controls = globe.controls();
-      controls.autoRotate = false;
-      controls.enableZoom = enableZoom;
-      controls.minDistance = 200;
-      controls.maxDistance = 500;
-      globe.pointOfView({ lat: 18, lng: 0, altitude: 1.9 });
-      onReady();
-    });
-  }
+    const controls = globe.controls();
+    controls.autoRotate = false;
+    controls.enableZoom = enableZoom;
+    controls.minDistance = 200;
+    controls.maxDistance = 500;
+    globe.pointOfView({ lat: 18, lng: 0, altitude: 1.9 });
+    onReady();
+  }, [enableZoom, onReady]);
 
   return (
     <Globe
@@ -77,6 +81,7 @@ export function InteractiveGlobe({
       width={width}
       height={height}
       animateIn={false}
+      waitForGlobeReady={false}
       backgroundColor="rgba(0,0,0,0)"
       globeImageUrl=""
       globeMaterial={globeMaterial}
@@ -106,7 +111,6 @@ export function InteractiveGlobe({
       onLabelClick={(label) =>
         enablePinClick && onPointClick(label as GlobePoint)
       }
-      onGlobeReady={handleGlobeReady}
     />
   );
 }

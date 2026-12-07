@@ -78,6 +78,8 @@ export function HeroGlobe({
     setShouldLoadGlobe((open) => !open);
   }
 
+  const showGlobe = useCallback(() => setGlobeVisible(true), []);
+
   // Fetch countries GeoJSON for polygon rendering (local cached version)
   useEffect(() => {
     if (!shouldLoadGlobe) return;
@@ -305,7 +307,7 @@ export function HeroGlobe({
                   enablePinClick={ENABLE_PIN_CLICK}
                   onHoverTeam={setHoveredTeam}
                   onPointClick={handlePointClick}
-                  onReady={() => setGlobeVisible(true)}
+                  onReady={showGlobe}
                 />
               )}
             </div>
