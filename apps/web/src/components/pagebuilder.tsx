@@ -294,11 +294,17 @@ function useBlockRenderer(id: string, type: string) {
           className={wrapperClasses}
           data-sanity={createBlockDataAttribute(block._key)}
         >
-          <Component {...(block as any)} />
+          <Component
+            {...(block as any)}
+            {...((block._type === "featureCardsScreenshot" ||
+              block._type === "latestPosts") && {
+              prioritizeImages: type !== "homePage",
+            })}
+          />
         </div>
       );
     },
-    [createBlockDataAttribute],
+    [createBlockDataAttribute, type],
   );
 
   return { renderBlock };

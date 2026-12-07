@@ -374,10 +374,10 @@ export function Navbar({
                 image={logo}
                 priority
                 className={cn(
-                  "w-auto transition-all duration-300",
+                  "w-auto! object-contain! transition-all duration-300",
                   isMounted && isScrolled
-                    ? "h-6 !max-h-[50px] md:!max-h-[60px]"
-                    : "h-8 !max-h-[60px] md:!max-h-[70px]",
+                    ? "h-[50px]! md:h-[60px]!"
+                    : "h-[60px]! md:h-[70px]!",
                 )}
               />
             )}

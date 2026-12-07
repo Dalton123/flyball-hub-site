@@ -1,13 +1,14 @@
 "use client";
 
-import dynamic from "next/dynamic";
-import { useEffect, useMemo, useRef } from "react";
-import type { GlobeMethods } from "react-globe.gl";
+import { type ComponentProps, type ComponentType, useMemo, useRef } from "react";
+import GlobeRenderer, { type GlobeMethods } from "react-globe.gl";
 import { Color, MeshPhongMaterial } from "three";
 
-const Globe = dynamic(() => import("react-globe.gl"), {
-  ssr: false,
-});
+// The library documents this option but omits it from its TypeScript props.
+type GlobeProps = ComponentProps<typeof GlobeRenderer> & {
+  animateIn?: boolean;
+};
+const Globe: ComponentType<GlobeProps> = GlobeRenderer;
 
 interface GlobePoint {
   name: string;
@@ -54,24 +55,28 @@ export function InteractiveGlobe({
     [],
   );
 
-  useEffect(() => {
-    const globe = globeRef.current;
-    if (!globe) return;
+  function handleGlobeReady() {
+    // The globe can signal readiness before React assigns its imperative ref.
+    requestAnimationFrame(() => {
+      const globe = globeRef.current;
+      if (!globe) return;
 
-    const controls = globe.controls();
-    controls.autoRotate = true;
-    controls.autoRotateSpeed = 0.4;
-    controls.enableZoom = enableZoom;
-    controls.minDistance = 200;
-    controls.maxDistance = 500;
-    globe.pointOfView({ lat: 18, lng: 0, altitude: 1.9 });
-  }, [enableZoom]);
+      const controls = globe.controls();
+      controls.autoRotate = false;
+      controls.enableZoom = enableZoom;
+      controls.minDistance = 200;
+      controls.maxDistance = 500;
+      globe.pointOfView({ lat: 18, lng: 0, altitude: 1.9 });
+      onReady();
+    });
+  }
 
   return (
     <Globe
       ref={globeRef}
       width={width}
       height={height}
+      animateIn={false}
       backgroundColor="rgba(0,0,0,0)"
       globeImageUrl=""
       globeMaterial={globeMaterial}
@@ -80,11 +85,13 @@ export function InteractiveGlobe({
       atmosphereColor="rgba(134, 239, 172, 0.5)"
       atmosphereAltitude={0.12}
       polygonsData={countries}
+      polygonsTransitionDuration={0}
       polygonCapColor={() => "rgba(34, 197, 94, 0.95)"}
       polygonSideColor={() => "rgba(22, 163, 74, 0.4)"}
       polygonStrokeColor={() => "rgba(255, 255, 255, 0.3)"}
       polygonAltitude={0.006}
       labelsData={teams}
+      labelsTransitionDuration={0}
       labelLat={(d) => (d as GlobePoint).lat}
       labelLng={(d) => (d as GlobePoint).lng}
       labelText={() => ""}
@@ -99,17 +106,7 @@ export function InteractiveGlobe({
       onLabelClick={(label) =>
         enablePinClick && onPointClick(label as GlobePoint)
       }
-      onGlobeReady={() => {
-        window.setTimeout(onReady, 100);
-      }}
-      ringsData={teams}
-      ringLat={(d) => (d as GlobePoint).lat}
-      ringLng={(d) => (d as GlobePoint).lng}
-      ringColor={() => "rgba(255, 255, 255, 0.6)"}
-      ringMaxRadius={2}
-      ringPropagationSpeed={2}
-      ringRepeatPeriod={3200}
-      ringAltitude={0.015}
+      onGlobeReady={handleGlobeReady}
     />
   );
 }
