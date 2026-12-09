@@ -6,19 +6,20 @@ type Question = {type:string; instructions:string; criteria?:unknown};
 export type Answer = {type:string;score?:number;noul?:number;probabilities?:Record<string,number>;confidence?:number};
 export type Result = {model:string;answers:Record<string,Answer>;usage:{input_tokens:number;output_tokens:number}};
 export type Jev = (state:unknown,questions:Record<string,Question>)=>Promise<Result>;
-const ledgerPath=join(homedir(),'.cache/flyball-pipeline/l7/jev-usage.json');
+const ledgerPath=process.env.FLYBALL_JEV_LEDGER || join(homedir(),'.cache/flyball-pipeline/l7/jev-usage.json');
+const spendCap=Number(process.env.FLYBALL_JEV_SPEND_CAP || 1.5);
 export const pricePerInputToken=0.042/1_000_000;
 export function ledger(){ return existsSync(ledgerPath)?JSON.parse(readFileSync(ledgerPath,'utf8')):{requests:0,input_tokens:0,output_tokens:0,cost_usd:0}; }
 export const jev:Jev=async (state,questions)=>{
  const key=process.env.TYPESAFE_API_KEY || readFileSync(join(homedir(),'.config/typesafe/api-key'),'utf8').trim();
  const current=ledger(); const estimated=Math.ceil(JSON.stringify({state,questions}).length/2)+1000;
- if (current.cost_usd+estimated*pricePerInputToken>1.5) throw new Error('Estimated request would exceed the $1.50 run cap');
+ if (current.cost_usd+estimated*pricePerInputToken>spendCap) throw new Error('Estimated request would exceed the configured run cap');
  const response=await fetch('https://api.typesafe.ai/v1/systemone',{method:'POST',headers:{Authorization:`Bearer ${key}`,'Content-Type':'application/json'},body:JSON.stringify({model:'jev-1.14.0',state,questions}),signal:AbortSignal.timeout(120000)});
  if(!response.ok) throw new Error(`Jev request failed: HTTP ${response.status}: ${await response.text()}`);
  const result=await response.json() as Result;
  current.requests++; current.input_tokens+=result.usage.input_tokens; current.output_tokens+=result.usage.output_tokens; current.cost_usd=current.input_tokens*pricePerInputToken;
  mkdirSync(dirname(ledgerPath),{recursive:true}); writeFileSync(ledgerPath,JSON.stringify(current,null,2));
- if(current.cost_usd>1.5) throw new Error('Jev spend exceeded cap');
+ if(current.cost_usd>spendCap) throw new Error('Jev spend exceeded configured cap');
  return result;
 };
 export function calculateTopic(result:Result,bonus:number) {

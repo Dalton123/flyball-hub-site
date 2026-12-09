@@ -21,3 +21,35 @@ test('bump enforces protected slots and records a reviewed swap',async()=>{
  await plan(['bump','2027-01-05','News','official dated source; no duplicate'],mock);const slot=JSON.parse(readFileSync(path,'utf8')).weeks[0].slots[0];assert.equal(slot.status,'needs-dalton-ok');assert.equal(slot.previous.title,'Evergreen');
  } finally {if(old===undefined)delete process.env.FLYBALL_CONTENT_DIR;else process.env.FLYBALL_CONTENT_DIR=old;rmSync(dir,{recursive:true,force:true})}
 });
+
+test('page dimension totals combine canonical URL variants with impression-weighted position', async()=>{
+ const {aggregatePageRows}=await import('../src/planning/commands.js');
+ const rows=[{keys:['https://www.flyballhub.com/blog/gps'],clicks:92,impressions:16758,position:12.6},{keys:['https://flyballhub.com/blog/gps/'],clicks:0,impressions:1,position:1}];
+ const result=aggregatePageRows(rows).get('/blog/gps')!;
+ assert.equal(result.impressions,16759); assert.equal(result.clicks,92); assert.ok(result.position>12.59);
+ assert.throws(()=>aggregatePageRows([{...rows[0],keys:['url','query']}]),/page-dimension/);
+});
+
+test('editorial policy reserves early refreshes and rotates eligible breed pages without displacing sprints',async()=>{
+ const {scheduleWeeks}=await import('../src/planning/schedule.js');
+ const c=(id:string,type:string,score:number,target_url?:string)=>({id,title:id,type,target_url,jev:{score}});
+ const candidates=[c('team','refresh',6.1,'https://www.flyballhub.com/find-a-team'),c('gps','refresh',6.2,'https://www.flyballhub.com/blog/best-dog-gps-trackers-uk'),c('breed','breed',7.1),c('one','new',8),c('two','new',7.8),c('other','refresh',8)];
+ const weeks=['2026-12-14','2026-12-21','2026-12-28'].map((week,i)=>({week,slots:i===0?[{date:'2026-12-15',title:'Christmas',type:'new',score:null,tier:1,status:'proposed',reason:'event'}]:[]}));
+ const result=scheduleWeeks(weeks,candidates);
+ assert.equal(result.weeks[0].slots.length,1);assert.equal(result.weeks[1].slots[0].candidate_id,'breed');
+ assert.equal(result.weeks[1].slots[1].candidate_id,'team');assert.equal(result.weeks[2].slots[1].candidate_id,'gps');
+ assert.equal(result.weeks[2].slots[0].date,'2026-12-29');
+});
+test('a pinned refresh below six is explained and never promoted',async()=>{
+ const {scheduleWeeks}=await import('../src/planning/schedule.js');
+ const result=scheduleWeeks([{week:'2026-12-21',slots:[]}],[{id:'gps',title:'GPS',type:'refresh',target_url:'https://flyballhub.com/blog/best-dog-gps-trackers-uk',jev:{score:5.9}}]);
+ assert.equal(result.weeks[0].slots.length,0);assert.match(result.pinned_reasons[1],/below 6/);
+});
+
+test('new-topic scoring treats absent page metrics as unknown and keeps supplied evidence',async()=>{
+ let state:any;const capture:Jev=async(s)=>{state=s;return mock(s,topicQuestions)};
+ const candidate={title:'A new topic',event_id:null,evidence:{serp_gap:'Specific gap',search_opportunity:{related_queries:[{query:'related',impressions:40}]}}};
+ await scoreTopics([candidate],'2027-01-01',capture);
+ assert.match(state.search_evidence_interpretation,/unknown demand/);
+ assert.equal(state.candidate.evidence.search_opportunity.related_queries[0].impressions,40);
+});
