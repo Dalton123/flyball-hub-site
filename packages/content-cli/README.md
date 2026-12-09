@@ -1,31 +1,35 @@
 # Flyball content CLI
 
-Run from the repository root with `pnpm --filter @flyball/content-cli exec flyball <command>`. Add `--json` for the stable `{ok, command, data, error}` envelope; failures return a non-zero exit status. `SANITY_API_READ_TOKEN` or `SANITY_API_WRITE_TOKEN` overrides the token read at runtime from `~/.config/sanity/token`. Keep tokens and real content drafts in the vault, outside this public repository.
+From the repo root, run `node packages/content-cli/bin/flyball.js <command>`. Add `--json` for the `{ok, command, data, error}` envelope. Failures exit non-zero. Tokens come from `SANITY_API_READ_TOKEN`, `SANITY_API_WRITE_TOKEN`, or `~/.config/sanity/token`; keep tokens and real drafts outside this public repo.
 
-## Commands
+## Ordered recipe
 
-- `search <query>` finds published blog, breed, page and organisation documents. `get <slug|id> [--markdown]` reads one published document and optionally renders its rich text as Markdown. Unrepresentable Studio blocks are retained as `flyball:block` JSON comments; keep these intact.
-- `validate <file.md>` checks the frontmatter, headings, word count, image alt text, affiliate disclosure and published internal slugs. A warning is not a completed quality gate: review it.
-- `stage <file.md> --dry-run` prints a prospective draft. Without `--dry-run` it creates or revision-guards a deterministic Sanity draft. It refuses an existing published ID or slug: use the approved targeted-refresh workflow for existing content.
-- `diff <file.md>` compares supplied fields and the body against a published document. This is a review aid, not permission to overwrite existing content.
-- `preview <slug>` reports that the static production site has no draft preview URL. Review the draft in Studio.
-- `links verify <file.md|slug>` follows outbound links and checks Amazon tags, Amazon search URLs and Awin IDs. A 503 from Amazon is unverified, not a pass; check stock manually. A failed or unverified link makes the command fail.
-- `publish <slug> --dry-run` prints guarded promotion mutations for an existing draft. `publish <slug> --dry-run --file <file.md>` prints a hypothetical fixture promotion without fetching or writing a draft. Without `--dry-run`, it promotes a Sanity draft, waits for a later deploy run and checks the live site. A reported deployment failure after mutation means Sanity was already published.
-- `deploy-status [--wait] [--timeout <seconds>]` reads the latest `deploy-static.yml` run using authenticated `gh`; wait defaults to 600 seconds. It reports a missing workflow cleanly.
-- `verify <slug>` checks the published post's HTTP status and H1, a link on the blog index, and its sitemap entry.
+1. Check the run's authorisation for each Sanity write and production deploy. **Done:** the exact approval is recorded. Otherwise use dry runs only.
+2. Run `search <query>` and `get <slug|id> --markdown` for possible duplicates. **Done:** a new topic is distinct, or the existing page is identified for refresh. Preserve `flyball:block` comments: they carry Studio-only data.
+3. Run `images pick --query "<brief>" [--tags moment-box-turn,breed-border-collie]`. **Done:** a suitable image has reviewed alt text, credit, licence and permission; never use a held child-face asset. The result can report missing or unverified information and does not itself approve the image.
+4. Finish the vault draft, source ledger, SEO and humanizer passes, disclosure and sponsor placement. Run `validate <file.md>` and `links verify <file.md>`. **Done:** there are no validation errors, warnings are reviewed, links pass, and affiliate stock is manually checked.
+5. For a new page, run `stage <file.md> --dry-run` and review the full candidate. **Done:** it matches the reviewed draft; after draft writes are authorised, run `stage <file.md>` and inspect it in Studio. `stage` refuses existing published IDs and slugs.
+6. For an existing page, create a Markdown file with `sanity_id` or `target_slug` and an explicit `fields` list. Fields currently supported are `title`, `description`, `seoTitle`, `seoDescription`, and `richText`. Run `refresh <file.md> --dry-run`. **Done:** the field-by-field diff, protected content, published revision and proposed draft creation match the intended change. Live refresh is disabled pending an atomic published-revision guard that does not mutate the published document; use the separately approved targeted refresh workflow instead. A `sanity_revision` value refuses an already changed revision but is not an atomic guard.
+7. Run `publish <slug> --dry-run`, inspect the draft and published revision guards, and review in Studio. **Done:** the intended versions and changes are confirmed. Once publication and deploy are authorised, run `publish <slug>`.
+8. **Done:** the specifically correlated deploy succeeds and live verification passes. `deploy-status [--wait] [--timeout <seconds>]` checks the latest run independently; `verify <slug>` checks the post, blog index and sitemap. If publish reports a later dispatch or deploy error, Sanity may already be published: inspect state before retrying.
 
-## Ordered publish recipe
+## Refresh example
 
-1. Confirm the current run's authorisation covers the exact Sanity write and production deploy. Done when approval is recorded; otherwise stop at dry runs.
-2. Search for the topic and read potential duplicates. Done when the post is distinct or an existing page is selected for the approved refresh workflow.
-3. Finish the vault draft, source ledger, SEO and humanizer passes, licensed hero image with alt text, and active sponsor placement. Done when each required quality pass is recorded independently; the CLI does not establish these editorial facts.
-4. Run `validate <file.md> --json` and `links verify <file.md> --json`. Done when there are no errors, warnings have been reviewed and every affiliate product and its stock has been checked manually. Amazon bot blocks need manual verification.
-5. Run `stage <file.md> --dry-run --json`; inspect the full document, including image references and sponsor blocks. Done when it matches the reviewed draft. After Sanity draft writes are authorised, run `stage <file.md> --json`, then review the resulting draft in Studio.
-6. Run `publish <slug> --dry-run --json` and inspect both revision guards and the resulting changes. Done when the reviewed draft and current published revision are the intended versions. Once publishing and deployment are authorised, run `publish <slug> --json`.
-7. Done only when the deploy succeeds and `verify <slug> --json` passes. Sanity publishes do not update the static site on their own. If the deploy workflow or webhook is not configured, stop and report the already-published Sanity state rather than retrying publication blindly.
+```yaml
+---
+target_slug: best-dog-gps-trackers-uk
+sanity_revision: "revision-from-reviewed-read"
+fields: [seoTitle]
+seoTitle: "Reviewed replacement title"
+---
+```
 
-## Markdown and limits
+Select `richText` only when the body contains the complete reviewed replacement. Protected custom blocks, affiliate annotations and references must remain unchanged. This is a conservative dry-run aid; the original targeted workflow additionally uses targeted operations and backups.
 
-Use YAML frontmatter with `title`, `description`, `slug`, `publishedAt`, and a reviewed `image` object containing `asset._ref` and `alt`. The default author is the existing site author; pass `authors` to select another. Tables become Sanity table blocks. Use a `<!-- flyball:block {JSON} -->` line for an existing Sanity image, sponsor placement or other custom block. Plain Markdown images are rejected because a URL is not a Sanity asset reference. Review each block in Studio.
+## Gotchas
 
-The converter retains nonstandard blocks and affiliate-annotated text in JSON comments, which makes their details inspectable but less convenient to edit as Markdown. Deep comparison of rich-text annotations and preserving their metadata through free-form edits need further work. Link checks cannot establish product stock. Deployment waiting checks run creation time and outcome, not which Sanity event triggered the run; independently confirm the run corresponds to the publish before relying on it.
+- The static site has no draft preview URL; `preview` reports this and the draft must be reviewed in Studio.
+- Markdown images need Sanity asset references; plain Markdown images are rejected. Tables are supported, and custom blocks and affiliate annotations use `flyball:block` comments. Review the result in Studio.
+- Amazon 503 responses and affiliate stock are unverified; Amazon search-result URLs fail. A successful link check does not prove stock.
+- Image search checks the tagged Sanity library first, then Unsplash (`UNSPLASH_ACCESS_KEY` or `~/.config/unsplash/access-key`) and Pexels (`PEXELS_API_KEY` or `~/.config/pexels/api-key`). All requested tags must match. Missing keys and provider errors are reported. If none returns a result, the branded-cover fallback requires manual generation: the existing vault Python generator depends on Pillow and contains fixed copy and machine-specific output paths, so it has not been silently run or advertised as portable.
+- The Sanity webhook handles Studio edits. CLI publication also sends its own uniquely identified dispatch, so a webhook can trigger a second, harmless build; the production concurrency group cancels the stale run. The CLI waits for its own named run and reports cancellation or failure instead of accepting an unrelated success. The workflow and webhook must first be configured and merged under separate approval.

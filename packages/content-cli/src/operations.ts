@@ -1,6 +1,6 @@
-import { execFileSync } from 'node:child_process';
-import { setTimeout as delay } from 'node:timers/promises';
 import { JSDOM } from 'jsdom';
+import { deployStatus, dispatchPublish } from './deploy.js';
+export { deployStatus } from './deploy.js';
 import { marked } from 'marked';
 import { client, findDocument, type Doc, type Sanity } from './sanity.js';
 import { makeDocument, readDraft, toMarkdown, validate } from './content.js';
@@ -39,31 +39,14 @@ export async function publish(slug:string, dry:boolean, file?:string, api?:Sanit
   const published = await api.query<Doc | null>('*[_id == $id][0]', {id:draft._id.slice(7)});
   const mutations = publishMutations(draft, published || undefined);
   if (dry) return {dryRun:true, mutations};
-  const started = new Date().toISOString();
   const result = await api.mutate(mutations);
   try {
-    const deploy = await deployStatus(true, 600, started);
+    const publishId = dispatchPublish();
+    const deploy = await deployStatus(true, 600, publishId);
     const verification = await verify(slug, api);
     if (!verification.valid) throw new Error(`Live verification failed: ${JSON.stringify(verification)}`);
     return {dryRun:false,result,deploy,verification};
   } catch (error) { throw new Error(`Sanity publish succeeded, but deploy or verification failed: ${(error as Error).message}`); }
-}
-export async function deployStatus(wait:boolean, timeout:number, since?:string) {
-  const deadline = Date.now() + timeout * 1000;
-  do {
-    let rows: Doc[];
-    try { rows = JSON.parse(execFileSync('gh',['run','list','--repo','Dalton123/flyball-hub-site','--workflow','deploy-static.yml','--limit','10','--json','databaseId,status,conclusion,createdAt,url,headSha'],{encoding:'utf8',stdio:['ignore','pipe','pipe']})); }
-    catch { throw new Error('Cannot find or query deploy-static.yml; the workflow may not be merged or gh may need authentication'); }
-    const run = rows.find(r => !since || r.createdAt >= since);
-    if (run && (!wait || run.status === 'completed')) {
-      if (wait && run.conclusion !== 'success') throw new Error(`Deployment ${run.conclusion}: ${run.url}`);
-      return {run};
-    }
-    if (!wait) throw new Error('No deployment runs found');
-    if (Date.now() >= deadline) break;
-    await delay(Math.min(5000, deadline - Date.now()));
-  } while (Date.now() < deadline);
-  throw new Error(`Deployment did not complete within ${timeout}s`);
 }
 export async function verify(slug:string, api:Sanity = client()) {
   const doc = await findDocument(api,slug); if (doc._type !== 'blog') throw new Error('verify currently supports blog posts');
