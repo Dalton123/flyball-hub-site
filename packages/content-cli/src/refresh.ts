@@ -18,7 +18,8 @@ export function refreshCandidate(live: Doc, data: Doc, body: string) {
   for (const field of data.fields) {
     if (field === 'richText') {
       const blocks = toBlocks(body);
-      const special = (items: Doc[]) => items.filter(b => b._type !== 'block' || (b.markDefs || []).some((m: Doc) => m.customLink?.isAffiliate || m.customLink?.type === 'internal'));
+      // Tables are editable body content, like text; other custom blocks stay protected.
+      const special = (items: Doc[]) => items.filter(b => (b._type !== 'block' && b._type !== 'table') || (b.markDefs || []).some((m: Doc) => m.customLink?.isAffiliate || m.customLink?.type === 'internal'));
       if (JSON.stringify(special(live.richText || [])) !== JSON.stringify(special(blocks))) throw new Error('Protected rich text blocks or annotations changed');
       // The source workflow also protects every embedded reference, including ordinary blocks.
       const refs = (value: unknown): string[] => {

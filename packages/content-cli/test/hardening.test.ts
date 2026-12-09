@@ -22,6 +22,14 @@ test('refresh requires selected field values',()=>assert.throws(()=>refreshCandi
 test('refresh refuses omitted field list',()=>assert.throws(()=>refreshCandidate(live,{sanity_id:'post'},''),/fields/));
 test('refresh refuses extra frontmatter',()=>assert.throws(()=>refreshCandidate(live,{...data,authors:[]},''),/Unselected/));
 test('refresh rejects replacing a protected block',()=>assert.throws(()=>refreshCandidate({...live,richText:[{_type:'image',_key:'x',asset:{_ref:'x'}}]},{sanity_id:'post',fields:['richText']},'new body'),/Protected/));
+test('refresh adds a Sanity table while retaining protected blocks',()=>{
+ const image={_type:'image',_key:'x',asset:{_ref:'image-x'}};
+ const body=`New text\n\n| Tracker | Cost |\n| --- | --- |\n| One | £5 |\n\n<!-- flyball:block ${JSON.stringify(image)} -->`;
+ const result=refreshCandidate({...live,richText:[image]},{sanity_id:'post',fields:['richText'],sanity_revision:'rev1'},body);
+ const blocks=result.mutation[0].create.richText;
+ assert.deepEqual(blocks.find((b: any)=>b._type==='table').rows.map((row: any)=>row.cells),[['Tracker','Cost'],['One','£5']]);
+ assert.deepEqual(blocks.find((b: any)=>b._type==='image'),image);
+});
 test('refresh refuses no-op',()=>assert.throws(()=>refreshCandidate(live,{...data,title:'Old'},''),/no-op/));
 test('refresh creates and receipts a draft and publish guards both revisions',async()=>{
  const dir=mkdtempSync(join(tmpdir(),'refresh-test-')); const old=process.env.FLYBALL_CONTENT_DIR; process.env.FLYBALL_CONTENT_DIR=dir;
