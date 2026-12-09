@@ -1,6 +1,6 @@
 # Flyball content CLI
 
-Run from the repository root with `pnpm --filter @flyball/content-cli exec flyball <command>`. Add `--json` for the stable `{ok, command, data, error}` envelope; failures return a non-zero exit status. `SANITY_API_READ_TOKEN` or `SANITY_API_WRITE_TOKEN` overrides the token read at runtime from `~/.config/sanity/token`. Keep tokens and real content drafts in the vault, outside this public repository.
+Run from the repository root with `node packages/content-cli/bin/flyball.js <command>`. Add `--json` for the stable `{ok, command, data, error}` envelope; failures return a non-zero exit status. `SANITY_API_READ_TOKEN` or `SANITY_API_WRITE_TOKEN` overrides the token read at runtime from `~/.config/sanity/token`. Keep tokens and real content drafts in the vault, outside this public repository.
 
 ## Commands
 
@@ -29,3 +29,9 @@ Run from the repository root with `pnpm --filter @flyball/content-cli exec flyba
 Use YAML frontmatter with `title`, `description`, `slug`, `publishedAt`, and a reviewed `image` object containing `asset._ref` and `alt`. The default author is the existing site author; pass `authors` to select another. Tables become Sanity table blocks. Use a `<!-- flyball:block {JSON} -->` line for an existing Sanity image, sponsor placement or other custom block. Plain Markdown images are rejected because a URL is not a Sanity asset reference. Review each block in Studio.
 
 The converter retains nonstandard blocks and affiliate-annotated text in JSON comments, which makes their details inspectable but less convenient to edit as Markdown. Deep comparison of rich-text annotations and preserving their metadata through free-form edits need further work. Link checks cannot establish product stock. Deployment waiting checks run creation time and outcome, not which Sanity event triggered the run; independently confirm the run corresponds to the publish before relying on it.
+
+## Planning and audit
+
+Set `FLYBALL_CONTENT_DIR` to the content vault if it differs from `~/Documents/vaults/flyball-content`. `plan show` prints the saved plan. `plan add "Title" "Notes"` records a candidate needing research. `plan bump 2027-01-05 "Timely title" "Official event date, source and duplicate-check evidence"` evaluates the bump truth table and replaces an eligible evergreen slot and marks it `needs-dalton-ok`; Tier 1 slots cannot be bumped. These local changes do not publish. `plan score [candidate-json]` scores the candidate array with Jev; the API key comes from `TYPESAFE_API_KEY` or `~/.config/typesafe/api-key`. Review the answers, uncertain bump signals and evidence before planning.
+
+`audit` fetches the sitemap, published Sanity documents and 90-day Search Console page rows (using the local GSC service); it writes JSON and Markdown into the vault. It reports missing or ambiguous Sanity sources instead of inventing scores. The refresh priority is `impressions × max(0, average position − 3) × (1 − quality / 10)`: high impressions, distance from the top three and low page quality increase priority. This is a triage heuristic, not predicted traffic. Missing GSC rows remain unranked. Pages assembled from dynamic content may have incomplete Sanity fields; inspect their rendered content before relying on a low score. The Jev usage ledger is in `~/.cache/flyball-pipeline/l7/jev-usage.json`; this run caps estimated spend at $1.50. Check the current model price before reuse.

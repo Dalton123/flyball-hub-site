@@ -1,4 +1,5 @@
 import matter from 'gray-matter';
+import { planningCommands } from './planning/commands.js';
 import { client, findDocument } from './sanity.js';
 import { toMarkdown } from './content.js';
 import { deployStatus, diff, linksVerify, publish, stage, validateFile, verify } from './operations.js';
@@ -7,6 +8,7 @@ type Handler = (args:string[],flags:Set<string>, options:Record<string,string>) 
 const required = (arg:string|undefined, name:string) => { if (!arg) throw new Error(`Missing ${name}`); return arg; };
 // Register future command groups here (plan, audit, images) without changing dispatch.
 export const commands: Record<string,Handler> = {
+  ...planningCommands,
   async search(args) { const q=required(args[0],'query'); return {documents:await client().query('*[_type in ["blog","breed","page","organisation"] && (title match $query || name match $query || description match $query || slug.current match $query)]{_id,_type,title,name,description,slug} | order(_type asc)',{query:`*${q}*`})}; },
   async get(args,flags) { const doc=await findDocument(client(),required(args[0],'slug or ID')); return flags.has('--markdown') ? {document:doc,markdown:toMarkdown(doc.richText)} : {document:doc}; },
   async validate(args) { const result=await validateFile(required(args[0],'file')); if (!result.valid) throw new ResultError('Validation failed',result); return result; },
