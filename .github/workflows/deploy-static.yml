@@ -1,4 +1,5 @@
 name: Deploy static site
+run-name: deploy ${{ github.event.client_payload.publish_id || github.sha }}
 
 on:
   push:
