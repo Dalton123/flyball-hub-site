@@ -1,3 +1,4 @@
+import { generateCover } from './cover.js';
 import { readFileSync } from 'node:fs';
 import { homedir } from 'node:os';
 import { join } from 'node:path';
@@ -36,7 +37,7 @@ export async function pickImages(query: string, tags: string[], api: Sanity = cl
       status.push('Unsplash: no results');
     } catch (e) { status.push(`Unsplash: ${(e as Error).message}`); }
   } else status.push('Unsplash: no key');
-  const pexels = keys ? keys.pexels : key('PEXELS_API_KEY', 'pexels/api-key');
+  const pexels = keys ? keys.pexels : key('PEXELS_API_KEY', 'flyball-hub/.pexels-api-key');
   if (pexels) {
     try {
       const url = new URL('https://api.pexels.com/v1/search'); url.searchParams.set('query',query); url.searchParams.set('per_page','1');
@@ -47,5 +48,5 @@ export async function pickImages(query: string, tags: string[], api: Sanity = cl
       status.push('Pexels: no results');
     } catch(e) { status.push(`Pexels: ${(e as Error).message}`); }
   } else status.push('Pexels: no key');
-  return {source:'cover',status,assetRef:null,url:null,alt:null,credit:null,licence:'Original artwork; manual generation required',instructions:'Use the vault cover generator as a starting point; its Pillow dependency, fixed text and machine-specific paths require editing.'};
+  return {source:'cover',status,assetRef:null,path:await generateCover(query),alt:query,credit:'Flyball Hub',licence:'Original artwork'};
 }

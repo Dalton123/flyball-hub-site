@@ -1,3 +1,4 @@
+import { draftHash, receiptPath, saveReceipt, slugKey, type Receipt } from './receipt.js';
 import { readDraft, toBlocks, toMarkdown } from './content.js';
 import { client, findDocument, type Doc, type Sanity } from './sanity.js';
 
@@ -45,6 +46,11 @@ export async function refresh(file: string, dry: boolean, api: Sanity = client()
   const existing = await api.query<Doc | null>('*[_id == $id][0]', {id:`drafts.${live._id}`}, true);
   if (existing) throw new Error('Existing draft found; refusing to overwrite it');
   const result = refreshCandidate(live, data, content);
-  if (!dry) throw new Error('Live refresh disabled: published revision cannot be guarded atomically while creating only a draft');
-  return {dryRun:true, id:live._id, ...result};
+  const slug = slugKey(live.slug?.current || data.target_slug || '');
+  const receipt: Receipt = {version:1, id:live._id, slug, baseRevision:live._rev, fields:result.fields, draftHash:draftHash(result.mutation[0].create)};
+  const path = receiptPath(slug);
+  if (dry) return {dryRun:true, id:live._id, ...result, receiptPath:path, receipt};
+  saveReceipt(receipt);
+  try { return {dryRun:false, id:live._id, receiptPath:path, receipt, result:await api.mutate(result.mutation)}; }
+  catch (error) { throw new Error(`Draft creation failed or its outcome is unknown; receipt retained at ${path}. Inspect Sanity before removing it: ${(error as Error).message}`); }
 }

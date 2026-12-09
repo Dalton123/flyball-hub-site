@@ -1,9 +1,10 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { toBlocks, toMarkdown, validate } from '../src/content.js';
-import { classifyLink, publishMutations } from '../src/operations.js';
+import { classifyLink, publish, publishMutations } from '../src/operations.js';
 import { deployStatus, dispatchPublish } from '../src/deploy.js';
 import { refreshCandidate, refresh } from '../src/refresh.js';
+import { draftHash, loadReceipt, receiptForDocument } from '../src/receipt.js';
 import { chooseAsset, pickImages } from '../src/images.js';
 import type { Sanity } from '../src/sanity.js';
 import { mkdtempSync, writeFileSync, rmSync } from 'node:fs';
@@ -11,7 +12,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 
 const api: Sanity = {async query<T>() {return [] as T}, async mutate() {throw new Error('unexpected write')}};
-const live = {_id:'post',_type:'blog',_rev:'rev1',title:'Old',description:'Before',richText:[],image:{asset:{_ref:'image-1'}},authors:[{_ref:'a'}]};
+const live = {_id:'post',_type:'blog',_rev:'rev1',slug:{current:'/blog/test-post'},title:'Old',description:'Before',richText:[],image:{asset:{_ref:'image-1'}},authors:[{_ref:'a'}]};
 const data = {sanity_id:'post', fields:['title'], title:'New'};
 test('refresh selects explicit fields and preserves untouched fields',()=>{const r=refreshCandidate(live,data,''); assert.equal(r.mutation[0].create.title,'New'); assert.deepEqual(r.mutation[0].create.image,live.image); assert.equal(r.mutation[0].create._id,'drafts.post');});
 test('refresh requires published revision',()=>assert.throws(()=>refreshCandidate({...live,_rev:''},data,''),/revision/));
@@ -22,8 +23,32 @@ test('refresh refuses omitted field list',()=>assert.throws(()=>refreshCandidate
 test('refresh refuses extra frontmatter',()=>assert.throws(()=>refreshCandidate(live,{...data,authors:[]},''),/Unselected/));
 test('refresh rejects replacing a protected block',()=>assert.throws(()=>refreshCandidate({...live,richText:[{_type:'image',_key:'x',asset:{_ref:'x'}}]},{sanity_id:'post',fields:['richText']},'new body'),/Protected/));
 test('refresh refuses no-op',()=>assert.throws(()=>refreshCandidate(live,{...data,title:'Old'},''),/no-op/));
-test('refresh fails closed for live mode',async()=>{const dir=mkdtempSync(join(tmpdir(),'refresh-test-')); try {const file=join(dir,'x.md');writeFileSync(file,'---\nsanity_id: post\nfields: [title]\ntitle: New\n---\n');const mock:Sanity={async query<T>(q:string){return (q.includes('slug.current')?[live]:null) as T},async mutate(){throw Error('write')}}; await assert.rejects(refresh(file,false,mock),/Live refresh disabled/);} finally {rmSync(dir,{recursive:true,force:true});}});
+test('refresh creates and receipts a draft and publish guards both revisions',async()=>{
+ const dir=mkdtempSync(join(tmpdir(),'refresh-test-')); const old=process.env.FLYBALL_CONTENT_DIR; process.env.FLYBALL_CONTENT_DIR=dir;
+ try {
+  const file=join(dir,'x.md');writeFileSync(file,'---\nsanity_id: post\nfields: [title]\ntitle: New\n---\n');
+  let draft:any; let current:any={...live}; let writes=0;
+  const mock:Sanity={async query<T>(q:string){ if(q.includes('slug.current')) return (draft ? [draft] : [current]) as T; if(q.includes('$id')) return (draft ? (q.includes('drafts.') ? draft : current) : null) as T; return null as T; },async mutate(m:any[]){writes++; if(m[0].create){draft={...m[0].create,_rev:'draft-rev'};return {ok:true};} if(m[1].patch.ifRevisionID!==current._rev) throw Error('revision conflict'); return {ok:true};}};
+  await refresh(file,false,mock); const receipt=loadReceipt('test-post')!; assert.equal(receipt.baseRevision,'rev1'); assert.equal(receiptForDocument('post','renamed')?.baseRevision,'rev1'); assert.equal(draftHash(draft),receipt.draftHash); assert.equal(writes,1);
+  const mutations=publishMutations(draft,current,receipt); assert.equal(mutations[1].patch.ifRevisionID,'rev1'); assert.deepEqual(mutations[1].patch.set,{title:'New'}); assert.equal(mutations[0].patch.ifRevisionID,'draft-rev');
+  await mock.mutate(mutations); current={...current,_rev:'rev2'}; await assert.rejects(mock.mutate(publishMutations(draft,current,receipt)),/revision conflict/);
+  draft={...draft,title:'Edited in Studio'}; assert.notEqual(draftHash(draft),receipt.draftHash); assert.equal(publishMutations(draft,live,receipt)[1].patch.set.title,'Edited in Studio');
+  draft={...draft,image:{asset:{_ref:'changed'}}}; assert.throws(()=>publishMutations(draft,live,receipt),/outside the refresh fields/);
+ } finally { if(old===undefined) delete process.env.FLYBALL_CONTENT_DIR; else process.env.FLYBALL_CONTENT_DIR=old; rmSync(dir,{recursive:true,force:true}); }
+});
 test('refresh refuses existing draft',async()=>{const dir=mkdtempSync(join(tmpdir(),'refresh-test-')); try {const file=join(dir,'x.md');writeFileSync(file,'---\nsanity_id: post\nfields: [title]\ntitle: New\n---\n');const mock:Sanity={async query<T>(q:string){return (q.includes('slug.current')?[live]:{_id:'drafts.post'}) as T},async mutate(){throw Error('write')}}; await assert.rejects(refresh(file,true,mock),/Existing draft/);} finally {rmSync(dir,{recursive:true,force:true});}});
+test('publish rejects a stale published revision without deleting the draft',async()=>{
+ const dir=mkdtempSync(join(tmpdir(),'publish-test-')); const old=process.env.FLYBALL_CONTENT_DIR; process.env.FLYBALL_CONTENT_DIR=dir;
+ try {
+  const file=join(dir,'x.md');writeFileSync(file,'---\nsanity_id: post\nfields: [title]\ntitle: New\n---\n'); let draft:any; let liveDoc:any={...live}; let sent:any[]=[];
+  const mock:Sanity={async query<T>(q:string, params?:Record<string,unknown>){if(q.includes('slug.current')) return (params?.id==='post' ? [liveDoc] : [draft]) as T; return (params?.id==='drafts.post' ? draft || null : liveDoc) as T;},async mutate(m:any[]){sent=m; if(m[0].create) {draft={...m[0].create,_rev:'draft1'}; return {};} if(m[1].patch.ifRevisionID!==liveDoc._rev) throw Error('revision conflict'); throw Error('unexpected successful publish');}};
+  await refresh(file,false,mock); liveDoc={...liveDoc,_rev:'rev2'};
+  await assert.rejects(publish('test-post',false,undefined,mock),/revision conflict/);
+  assert.equal(sent[1].patch.ifRevisionID,'rev1'); assert.equal(sent[2].delete.id,'drafts.post'); assert.equal(draft.title,'New'); assert.ok(loadReceipt('test-post'));
+  draft={...draft,title:'Studio edit',_rev:'draft2'};
+  const preview=await publish('test-post',true,undefined,mock); assert.match(preview.draftStatus!,/changed since receipt/); assert.equal(preview.mutations![1].patch.set.title,'Studio edit');
+ } finally { if(old===undefined) delete process.env.FLYBALL_CONTENT_DIR; else process.env.FLYBALL_CONTENT_DIR=old; rmSync(dir,{recursive:true,force:true}); }
+});
 for(const [url,status,state] of [
  ['https://www.amazon.co.uk/dp/B123?tag=flyballhub-21',200,'pass'],
  ['https://www.amazon.co.uk/dp/B123',200,'fail'],
