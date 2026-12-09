@@ -5,7 +5,9 @@ import type { PagebuilderType } from "@/types";
 
 import { BlogCard } from "../blog-card";
 
-export type LatestPostsProps = PagebuilderType<"latestPosts">;
+export type LatestPostsProps = PagebuilderType<"latestPosts"> & {
+  prioritizeImages?: boolean;
+};
 
 export function LatestPosts({
   eyebrow,
@@ -14,6 +16,7 @@ export function LatestPosts({
   posts,
   postsCount,
   showViewAll,
+  prioritizeImages = true,
 }: LatestPostsProps) {
   if (!posts?.length) {
     return null;
@@ -43,7 +46,11 @@ export function LatestPosts({
         {/* Posts Grid */}
         <div className="grid grid-cols-1 gap-6 md:grid-cols-2 lg:grid-cols-3">
           {displayPosts.map((post, index) => (
-            <BlogCard key={post._id} blog={post} eager={index < 3} />
+            <BlogCard
+              key={post._id}
+              blog={post}
+              eager={prioritizeImages && index < 3}
+            />
           ))}
         </div>
 

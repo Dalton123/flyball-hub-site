@@ -10,7 +10,9 @@ import type { PagebuilderType } from "@/types";
 import { RichText } from "../elements/rich-text";
 import { SanityImage } from "../elements/sanity-image";
 
-type FeatureCardsScreenshotProps = PagebuilderType<"featureCardsScreenshot">;
+type FeatureCardsScreenshotProps = PagebuilderType<"featureCardsScreenshot"> & {
+  prioritizeImages?: boolean;
+};
 
 type FeatureCardProps = {
   card: NonNullable<FeatureCardsScreenshotProps["cards"]>[number];
@@ -238,6 +240,7 @@ export function FeatureCardsScreenshot({
   title,
   richText,
   cards,
+  prioritizeImages = true,
 }: FeatureCardsScreenshotProps) {
   const { ref } = useScrollAnimation<HTMLElement>({
     threshold: 0.1,
@@ -270,7 +273,7 @@ export function FeatureCardsScreenshot({
               card={card}
               isVisible={true}
               index={index}
-              eager={index < 2}
+              eager={prioritizeImages && index < 2}
             />
           ))}
         </div>

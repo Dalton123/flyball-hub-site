@@ -2,8 +2,9 @@
 
 import { Button } from "@workspace/ui/components/button";
 import dynamic from "next/dynamic";
+import Link from "next/link";
 import { useRouter } from "next/navigation";
-import { useCallback, useEffect, useRef, useState } from "react";
+import { useCallback, useEffect, useId, useRef, useState } from "react";
 
 import type { PagebuilderType } from "@/types";
 
@@ -46,6 +47,7 @@ export function HeroGlobe({
   stats,
 }: HeroGlobeProps) {
   const router = useRouter();
+  const mapId = useId();
   const containerRef = useRef<HTMLDivElement>(null);
   const [teams, setTeams] = useState<GlobePoint[]>([]);
   const [countries, setCountries] = useState<object[]>([]);
@@ -56,6 +58,8 @@ export function HeroGlobe({
 
   // Handle resize
   useEffect(() => {
+    if (!shouldLoadGlobe) return;
+
     const updateDimensions = () => {
       if (containerRef.current) {
         const rect = containerRef.current.getBoundingClientRect();
@@ -67,14 +71,14 @@ export function HeroGlobe({
     updateDimensions();
     window.addEventListener("resize", updateDimensions);
     return () => window.removeEventListener("resize", updateDimensions);
-  }, []);
-
-  // Trigger globe loading on user interaction (hover or click)
-  const handleInteraction = useCallback(() => {
-    if (!shouldLoadGlobe) {
-      setShouldLoadGlobe(true);
-    }
   }, [shouldLoadGlobe]);
+
+  function toggleGlobe() {
+    setGlobeVisible(false);
+    setShouldLoadGlobe((open) => !open);
+  }
+
+  const showGlobe = useCallback(() => setGlobeVisible(true), []);
 
   // Fetch countries GeoJSON for polygon rendering (local cached version)
   useEffect(() => {
@@ -226,6 +230,7 @@ export function HeroGlobe({
                 {buttons.map((button) => (
                   <Button
                     key={button._key}
+                    asChild
                     size="lg"
                     variant={
                       button.variant === "outline" ? "outline" : "default"
@@ -233,11 +238,10 @@ export function HeroGlobe({
                     className={
                       button.variant === "outline"
                         ? "border-white/60 bg-white/5 px-8 py-6 text-lg text-white hover:bg-white hover:text-primary focus-visible:ring-secondary"
-                        : "border border-secondary bg-secondary px-8 py-6 text-lg font-black text-secondary-foreground shadow-lg shadow-secondary/20 transition-all hover:-translate-y-0.5 hover:border-white hover:bg-white hover:text-primary focus-visible:ring-secondary"
+                        : "border border-secondary bg-secondary px-8 py-6 text-lg font-black text-secondary-foreground shadow-lg shadow-secondary/20 hover:border-white hover:bg-white hover:text-primary focus-visible:ring-secondary motion-safe:hover:-translate-y-0.5"
                     }
-                    asChild
                   >
-                    <a
+                    <Link
                       href={button.href || "/"}
                       target={button.openInNewTab ? "_blank" : undefined}
                       rel={
@@ -245,7 +249,7 @@ export function HeroGlobe({
                       }
                     >
                       {button.text}
-                    </a>
+                    </Link>
                   </Button>
                 ))}
               </div>
@@ -274,36 +278,30 @@ export function HeroGlobe({
           {/* Globe Side */}
           <div
             ref={containerRef}
-            onMouseEnter={handleInteraction}
-            onClick={handleInteraction}
-            className="relative order-1 flex h-78 cursor-pointer items-center justify-center rounded-[2rem] border border-white/10 bg-white/[0.035] shadow-2xl shadow-black/20 backdrop-blur-sm lg:order-2 lg:h-150 lg:rounded-[3rem]"
+            className="relative order-1 flex h-78 items-center justify-center rounded-[2rem] border border-white/10 bg-white/[0.035] shadow-2xl shadow-black/20 backdrop-blur-sm lg:order-2 lg:h-150 lg:rounded-[3rem]"
           >
-            <div className="pointer-events-none absolute left-4 top-4 z-10 rounded-full border border-white/12 bg-black/15 px-3 py-1 text-xs font-bold uppercase tracking-[0.14em] text-white/70 backdrop-blur-sm">
-              Global team map
-            </div>
-            {/* Static placeholder - shown immediately, fades out when interactive globe is ready */}
+            <Button
+              type="button"
+              size="sm"
+              variant="outline"
+              aria-expanded={shouldLoadGlobe}
+              aria-controls={mapId}
+              onClick={toggleGlobe}
+              className="absolute left-4 top-4 z-10 rounded-full border-white/30 bg-black/35 text-white hover:bg-white hover:text-primary focus-visible:ring-secondary"
+            >
+              {shouldLoadGlobe
+                ? "Hide interactive map"
+                : "Show interactive map"}
+            </Button>
+
+            {!globeVisible && <StaticGlobe />}
             <div
-              className={`lg:absolute inset-0 flex items-center justify-center transition-opacity duration-500 ${
-                globeVisible
-                  ? "pointer-events-none absolute opacity-0 hidden"
-                  : "opacity-100"
+              id={mapId}
+              className={`absolute inset-0 flex items-center justify-center motion-safe:transition-opacity motion-safe:duration-500 ${
+                globeVisible ? "opacity-100" : "pointer-events-none opacity-0"
               }`}
             >
-              <div className="relative flex justify-center items-center">
-                <StaticGlobe
-                  width={dimensions.width}
-                  height={dimensions.height}
-                />
-              </div>
-            </div>
-
-            {/* Interactive globe - loads only after interaction, then fades in when ready */}
-            {shouldLoadGlobe && (
-              <div
-                className={`absolute inset-0 flex items-center justify-center transition-opacity duration-500 ${
-                  globeVisible ? "opacity-100" : "opacity-0"
-                }`}
-              >
+              {shouldLoadGlobe && (
                 <InteractiveGlobe
                   width={dimensions.width}
                   height={dimensions.height}
@@ -314,10 +312,10 @@ export function HeroGlobe({
                   enablePinClick={ENABLE_PIN_CLICK}
                   onHoverTeam={setHoveredTeam}
                   onPointClick={handlePointClick}
-                  onReady={() => setGlobeVisible(true)}
+                  onReady={showGlobe}
                 />
-              </div>
-            )}
+              )}
+            </div>
 
             {/* Hover tooltip */}
             {ENABLE_PIN_HOVER && hoveredTeam && (
