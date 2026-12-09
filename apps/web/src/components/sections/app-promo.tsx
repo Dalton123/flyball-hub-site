@@ -402,6 +402,7 @@ function GooglePlayBadge({ url }: { url: string }) {
   return (
     <a
       href={url}
+      data-app-store
       target="_blank"
       rel="noopener noreferrer"
       className="inline-block transition-transform hover:scale-105 focus:outline-none focus-visible:ring-2 focus-visible:ring-lime-400 focus-visible:ring-offset-2 focus-visible:ring-offset-emerald-900 rounded-lg"
@@ -581,6 +582,7 @@ function AppStoreBadge({
   return (
     <a
       href={url ?? undefined}
+      data-app-store
       target="_blank"
       rel="noopener noreferrer"
       className="inline-block transition-transform hover:scale-105 focus:outline-none focus-visible:ring-2 focus-visible:ring-lime-400 focus-visible:ring-offset-2 focus-visible:ring-offset-emerald-900 rounded-lg"

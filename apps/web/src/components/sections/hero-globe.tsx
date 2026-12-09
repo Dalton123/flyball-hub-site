@@ -176,7 +176,10 @@ export function HeroGlobe({
   );
 
   return (
-    <section className="sport-panel relative overflow-hidden pb-10 lg:min-h-[86dvh] lg:pb-0">
+    <section
+      data-app-placement="hero-globe"
+      className="sport-panel relative overflow-hidden pb-10 lg:min-h-[86dvh] lg:pb-0"
+    >
       {/* SVG noise texture overlay */}
       <svg className="pointer-events-none absolute inset-0 h-full w-full opacity-30">
         <defs>
@@ -232,9 +235,17 @@ export function HeroGlobe({
                         ? "border-white/60 bg-white/5 px-8 py-6 text-lg text-white hover:bg-white hover:text-primary focus-visible:ring-secondary"
                         : "border border-secondary bg-secondary px-8 py-6 text-lg font-black text-secondary-foreground shadow-lg shadow-secondary/20 transition-all hover:-translate-y-0.5 hover:border-white hover:bg-white hover:text-primary focus-visible:ring-secondary"
                     }
-                    onClick={() => router.push(button.href || "/")}
+                    asChild
                   >
-                    {button.text}
+                    <a
+                      href={button.href || "/"}
+                      target={button.openInNewTab ? "_blank" : undefined}
+                      rel={
+                        button.openInNewTab ? "noopener noreferrer" : undefined
+                      }
+                    >
+                      {button.text}
+                    </a>
                   </Button>
                 ))}
               </div>

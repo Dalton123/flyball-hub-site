@@ -44,7 +44,7 @@ export function TeamFinder(props: TeamFinderProps) {
 
 function TeamFinderSkeleton({ eyebrow, title, description }: TeamFinderProps) {
   return (
-    <section className="py-12 md:py-20">
+    <section data-app-placement="team-finder" className="py-12 md:py-20">
       <div className="mb-10 text-center">
         {eyebrow && (
           <Badge variant="secondary" className="mb-4">
@@ -203,7 +203,7 @@ function TeamFinderContent({
   }, [teams, searchCoords]);
 
   return (
-    <section className="py-12 md:py-20">
+    <section data-app-placement="team-finder" className="py-12 md:py-20">
       {/* Header */}
       <div className="mb-10 text-center">
         {eyebrow && (

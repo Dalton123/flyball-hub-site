@@ -51,6 +51,7 @@ export function ChristmasPremiumOffer() {
 
   return (
     <section
+      data-app-placement="christmas-premium-offer"
       aria-labelledby="christmas-premium-offer"
       className="container mx-auto px-4 py-8 md:px-6 md:py-12"
     >

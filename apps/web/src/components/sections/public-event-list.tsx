@@ -33,7 +33,10 @@ export function PublicEventList(props: PublicEventListProps) {
 
   if (!hasEvents && error) {
     return (
-      <section className="container mx-auto px-4 py-12 md:px-6 md:py-16">
+      <section
+        data-app-placement="public-event-list"
+        className="container mx-auto px-4 py-12 md:px-6 md:py-16"
+      >
         <div className="mx-auto grid max-w-2xl justify-items-center gap-4 rounded-3xl border border-destructive/20 bg-destructive/5 px-6 py-10 text-center">
           <AlertCircle className="size-10 text-destructive" />
           <div className="grid gap-2">
@@ -56,7 +59,10 @@ export function PublicEventList(props: PublicEventListProps) {
 
   if (!hasEvents) {
     return (
-      <section className="container mx-auto px-4 py-12 md:px-6 md:py-16">
+      <section
+        data-app-placement="public-event-list"
+        className="container mx-auto px-4 py-12 md:px-6 md:py-16"
+      >
         <div className="mx-auto max-w-2xl rounded-3xl border bg-muted/30 px-6 py-10 text-center">
           <h2 className="text-2xl font-semibold">
             No public events listed yet
@@ -85,7 +91,10 @@ export function PublicEventList(props: PublicEventListProps) {
   }
 
   return (
-    <section className="container mx-auto px-4 py-12 md:px-6 md:py-16">
+    <section
+      data-app-placement="public-event-list"
+      className="container mx-auto px-4 py-12 md:px-6 md:py-16"
+    >
       {error && (
         <div className="mb-8 flex flex-col gap-3 rounded-2xl border border-amber-200 bg-amber-50 px-4 py-4 text-sm text-amber-900 md:flex-row md:items-center md:justify-between md:px-5">
           <p>
@@ -148,7 +157,10 @@ export function PublicEventList(props: PublicEventListProps) {
 
 export function PublicEventListSkeleton() {
   return (
-    <section className="container mx-auto px-4 py-12 md:px-6 md:py-16">
+    <section
+      data-app-placement="public-event-list"
+      className="container mx-auto px-4 py-12 md:px-6 md:py-16"
+    >
       <div className="mb-12">
         <div className="mb-6 h-8 w-40 animate-pulse rounded bg-muted" />
         <div className="grid gap-6 md:grid-cols-2 xl:grid-cols-3">

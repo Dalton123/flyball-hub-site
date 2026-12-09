@@ -111,7 +111,11 @@ export function TeamFinderTeaser({
   };
 
   return (
-    <section ref={ref} className="bg-background py-10 md:py-16">
+    <section
+      data-app-placement="team-finder-teaser"
+      ref={ref}
+      className="bg-background py-10 md:py-16"
+    >
       <div className="container mx-auto px-4 md:px-8">
         <div className="sport-panel relative overflow-hidden rounded-[2rem] px-6 py-16 md:rounded-[3rem] md:px-12 md:py-24 lg:px-16">
           {/* Paw prints background pattern */}
