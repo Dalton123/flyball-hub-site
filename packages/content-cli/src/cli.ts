@@ -2,6 +2,8 @@ import matter from 'gray-matter';
 import { planningCommands } from './planning/commands.js';
 import { client, findDocument } from './sanity.js';
 import { toMarkdown } from './content.js';
+import { refresh } from './refresh.js';
+import { pickImages } from './images.js';
 import { deployStatus, diff, linksVerify, publish, stage, validateFile, verify } from './operations.js';
 
 type Handler = (args:string[],flags:Set<string>, options:Record<string,string>) => Promise<unknown>;
@@ -9,6 +11,8 @@ const required = (arg:string|undefined, name:string) => { if (!arg) throw new Er
 // Register future command groups here (plan, audit, images) without changing dispatch.
 export const commands: Record<string,Handler> = {
   ...planningCommands,
+  async refresh(args,flags) { return refresh(required(args[0],'file'), flags.has('--dry-run')); },
+  async 'images pick'(_args,_flags,opts) { return pickImages(required(opts['--query'],'query'), (opts['--tags'] || '').split(',').filter(Boolean)); },
   async search(args) { const q=required(args[0],'query'); return {documents:await client().query('*[_type in ["blog","breed","page","organisation"] && (title match $query || name match $query || description match $query || slug.current match $query)]{_id,_type,title,name,description,slug} | order(_type asc)',{query:`*${q}*`})}; },
   async get(args,flags) { const doc=await findDocument(client(),required(args[0],'slug or ID')); return flags.has('--markdown') ? {document:doc,markdown:toMarkdown(doc.richText)} : {document:doc}; },
   async validate(args) { const result=await validateFile(required(args[0],'file')); if (!result.valid) throw new ResultError('Validation failed',result); return result; },
@@ -25,12 +29,12 @@ async function main() {
   const argv=process.argv.slice(2); const flags=new Set<string>(); const options:Record<string,string>={}; const positional:string[]=[];
   for (let i=0;i<argv.length;i++) {
     const arg=argv[i];
-    if (['--file','--timeout'].includes(arg)) options[arg]=required(argv[++i],arg);
+    if (['--file','--timeout','--query','--tags'].includes(arg)) options[arg]=required(argv[++i],arg);
     else if (['--json','--dry-run','--markdown','--wait'].includes(arg)) flags.add(arg);
     else if (arg.startsWith('--')) throw new Error(`Unknown option ${arg}`);
     else positional.push(arg);
   }
-  let name=positional.shift() || ''; if (name==='links') name += ` ${positional.shift() || ''}`;
+  let name=positional.shift() || ''; if (name==='links' || name==='images') name += ` ${positional.shift() || ''}`;
   const handler=commands[name]; if (!handler) throw new Error(`Unknown command: ${name || '(none)'}. Available: ${Object.keys(commands).join(', ')}`);
   const data=await handler(positional,flags,options);
   if (name === 'get' && flags.has('--markdown') && !flags.has('--json')) {

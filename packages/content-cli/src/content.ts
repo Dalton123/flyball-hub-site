@@ -4,6 +4,7 @@ import { marked } from 'marked';
 import { markdownToPortableText } from './portable.mjs';
 import { buildNewDocument } from './publisher-contract.mjs';
 import type { Doc, Sanity } from './sanity.js';
+import { lintContent } from './lint.js';
 
 // JSON comments preserve Studio-only blocks losslessly, including images and sponsors.
 const special = /^<!-- flyball:block (.+) -->$/gm;
@@ -75,7 +76,11 @@ export async function validate(data: Doc, body: string, api: Sanity) {
   for (const block of doc?.richText || []) for (const mark of block.markDefs || []) { const href = mark.href || mark.customLink?.external; if (typeof href === 'string') links.push(href); }
   if (images.some(i => !i.text?.trim())) error('IMAGE_ALT', 'Every image needs alt text');
   for (const b of doc?.richText || []) if (b._type === 'image' && !b.alt?.trim()) error('IMAGE_ALT', 'Every image needs alt text');
-  if ((data.contains_affiliates || links.some(l => /amazon\.|amzn\.|awin1\.com/i.test(l))) && !/affiliate|commission/i.test(body)) error('AFFILIATE_DISCLOSURE', 'Affiliate disclosure required');
+  if (data.contains_affiliates || links.some(l => /amazon\.|amzn\.|awin1\.com/i.test(l))) {
+    if (!/affiliate|commission/i.test(body)) error('AFFILIATE_DISCLOSURE', 'Affiliate disclosure required');
+    else if (!/affiliate links?|commission|amazon associate/i.test(body.replace(/<!--[^]*?-->/g, '').trimEnd().slice(-600))) error('AFFILIATE_DISCLOSURE_END', 'Affiliate posts must end with the disclosure line');
+  }
+  lintContent(data, body, warn);
   const internal = links.filter(l => l.startsWith('/') && !l.startsWith('//'));
   if (internal.length) {
     const slugs = await api.query<string[]>('*[_type in ["blog","page","breed","organisation","blogIndex","breedIndex","organisationIndex"] && defined(slug.current)].slug.current');

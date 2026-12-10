@@ -238,6 +238,9 @@ importers:
       marked:
         specifier: ^15.0.0
         version: 15.0.12
+      sharp:
+        specifier: 0.34.3
+        version: 0.34.3
       tsx:
         specifier: ^4.20.0
         version: 4.23.15
