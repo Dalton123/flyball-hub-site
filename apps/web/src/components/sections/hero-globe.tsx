@@ -180,7 +180,10 @@ export function HeroGlobe({
   );
 
   return (
-    <section className="sport-panel relative overflow-hidden pb-10 lg:min-h-[86dvh] lg:pb-0">
+    <section
+      data-app-placement="hero-globe"
+      className="sport-panel relative overflow-hidden pb-10 lg:min-h-[86dvh] lg:pb-0"
+    >
       {/* SVG noise texture overlay */}
       <svg className="pointer-events-none absolute inset-0 h-full w-full opacity-30">
         <defs>
@@ -286,7 +289,9 @@ export function HeroGlobe({
               onClick={toggleGlobe}
               className="absolute left-4 top-4 z-10 rounded-full border-white/30 bg-black/35 text-white hover:bg-white hover:text-primary focus-visible:ring-secondary"
             >
-              {shouldLoadGlobe ? "Hide interactive map" : "Show interactive map"}
+              {shouldLoadGlobe
+                ? "Hide interactive map"
+                : "Show interactive map"}
             </Button>
 
             {!globeVisible && <StaticGlobe />}

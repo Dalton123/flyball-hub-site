@@ -10,6 +10,7 @@ import { VisualEditing } from "next-sanity";
 import { Suspense } from "react";
 import { preconnect } from "react-dom";
 
+import { AppCtaTracker } from "@/components/app-cta-tracker";
 import { FooterServer, FooterSkeleton } from "@/components/footer";
 import { CombinedJsonLd } from "@/components/json-ld";
 import { Navbar } from "@/components/navbar";
@@ -69,6 +70,7 @@ export default async function RootLayout({
           `}
         </Script>
         <Providers>
+          <AppCtaTracker />
           <a
             href="#main-content"
             className="sr-only focus:not-sr-only focus:absolute focus:z-50 focus:p-4 focus:bg-background focus:text-foreground"
