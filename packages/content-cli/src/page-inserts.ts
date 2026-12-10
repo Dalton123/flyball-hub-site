@@ -41,6 +41,12 @@ export function parsePageInserts(value: unknown): Insert[] {
   });
 }
 
+// Text-level signature of rich text: style, list and visible text, ignoring _key and mark ids.
+const richTextSignature = (blocks: unknown) => JSON.stringify((Array.isArray(blocks) ? blocks : []).map((block: Doc) => [
+  block?.style ?? 'normal', block?.listItem ?? null, block?.level ?? null,
+  (Array.isArray(block?.children) ? block.children : []).map((span: Doc) => span?.text ?? '').join(''),
+]));
+
 export function planPageInserts(live: Doc, inserts: Insert[]) {
   if (live._type !== 'page') throw new PageInsertError('PAGE_INSERT_INVALID', 'insert targets must be page documents');
   const original: Doc[] = live.pageBuilder ?? [];
@@ -56,7 +62,12 @@ export function planPageInserts(live: Doc, inserts: Insert[]) {
     const right = pageBuilder.findIndex(block => block._key === before);
     if (left >= 0 && right === left + 2) {
       const block = pageBuilder[left + 1];
-      if (block._type === type && block.title === title) return { status: 'already_applied' as const, after, before, block };
+      if (block._type === type && block.title === title) {
+        if (richTextSignature(block.richText) !== richTextSignature(richText)) {
+          throw new PageInsertError('PAGE_INSERT_ANCHORS', `The block between ${after} and ${before} has the title "${title}" but different content`);
+        }
+        return { status: 'already_applied' as const, after, before, block };
+      }
     }
     if (left < 0 || right !== left + 1) {
       throw new PageInsertError('PAGE_INSERT_ANCHORS', `Expected adjacent anchors ${after} and ${before} in that order`);
@@ -69,7 +80,6 @@ export function planPageInserts(live: Doc, inserts: Insert[]) {
     return { status: 'inserted' as const, after, before, block };
   });
   const inserted = new Set(changes.filter(change => change.status === 'inserted').map(change => change.block._key));
-  const existing = pageBuilder.filter(block => !inserted.has(block._key));
   return {
     pageBuilder,
     changed: inserted.size > 0,
@@ -77,7 +87,6 @@ export function planPageInserts(live: Doc, inserts: Insert[]) {
       inserts: changes,
       beforeKeys,
       afterKeys: pageBuilder.map(block => block._key),
-      existingBlocksUnchanged: existing.length === original.length && existing.every((block, index) => block === original[index]),
     },
   };
 }

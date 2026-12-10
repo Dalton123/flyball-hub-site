@@ -54,17 +54,19 @@ function workspace(t: TestContext, source = spec) {
   return file;
 }
 
-function mockSanity(live: Doc = structuredClone(original)) {
+function mockSanity(live: Doc = structuredClone(original), wire = false) {
   const state = { live, draft:null as Doc | null, attempted:0, committed:0, race:false };
+  // wire: behave like the HTTP API, returning fresh JSON copies rather than stored objects.
+  const out = <T,>(value: unknown) => (wire && value ? JSON.parse(JSON.stringify(value)) : value) as T;
   const api: Sanity = {
     async query<T>(query: string, params?: Record<string, unknown>, drafts?: boolean) {
-      if (query.includes('slug.current')) return (drafts ? [state.draft].filter(Boolean) : [state.live]) as T;
-      return (params?.id === state.live._id ? state.live : state.draft) as T;
+      if (query.includes('slug.current')) return out<T>(drafts ? [state.draft].filter(Boolean) : [state.live]);
+      return out<T>(params?.id === state.live._id ? state.live : state.draft);
     },
     async mutate(mutations) {
       state.attempted++;
       const [first,published,remove] = mutations as Doc[];
-      if (first.create) state.draft = {...first.create,_rev:'draft-1'};
+      if (first.create) state.draft = out<Doc>({...first.create,_rev:'draft-1'});
       else {
         if (state.race) state.live = {...state.live,_rev:'concurrent-write'};
         if (first.patch.ifRevisionID !== state.draft?._rev || published.patch.ifRevisionID !== state.live._rev) {
@@ -86,7 +88,6 @@ test('dry-run plans a textBlock and publish guards the unchanged page builder', 
   const {api,state} = mockSanity();
   const dry = await refresh(file,true,api);
   assert.ok(dry.pageBuilder);
-  assert.equal(dry.pageBuilder.existingBlocksUnchanged,true);
   const insert = dry.pageBuilder.inserts[0].block;
   assert.equal(insert._type,'textBlock');
   assert.equal(insert.alignment,'left');
@@ -137,6 +138,7 @@ test('a changed reviewed revision is refused before staging', async t => {
 for (const builder of [
   original.pageBuilder.filter(block => block._key !== 'intro'),
   [original.pageBuilder[1],original.pageBuilder[0],...original.pageBuilder.slice(2)],
+  [...original.pageBuilder.slice(0,2),{_key:'other',_type:'textBlock',title:'Something else',richText:[]},...original.pageBuilder.slice(2)],
 ]) {
   test(`invalid anchors (${builder.map(block => block._key).join(', ')}) fail with a next action`, async t => {
     const file = workspace(t);
@@ -254,3 +256,44 @@ test('help exposes page verification and insert recovery instructions', () => {
     assert.ok(entry.fixes[code]);
   }
 });
+
+test('duplicate published block keys fail before any write', async t => {
+  const file = workspace(t);
+  const {api,state} = mockSanity({...original,pageBuilder:[...original.pageBuilder,{_key:'cta',_type:'cta',title:'Duplicate'}]});
+  await assert.rejects(refresh(file,false,api),{code:'PAGE_INSERT_ANCHORS',next:/adjacent anchor keys/});
+  assert.equal(state.attempted,0);
+});
+
+test('a block with the same title but different content is not treated as applied', async t => {
+  const file = workspace(t);
+  const {api,state} = mockSanity();
+  await refresh(file,false,api);
+  const plan = await publish('/local-clubs',true,undefined,api);
+  assert.ok('mutations' in plan && plan.mutations);
+  await api.mutate(plan.mutations);
+  rmSync(receiptPath('local-clubs'));
+  const faq = state.live.pageBuilder[2];
+  faq.richText[1].children[0].text = 'Edited by hand.';
+  const attempted = state.attempted;
+  await assert.rejects(refresh(file,false,api),{code:'PAGE_INSERT_ANCHORS',message:/different content/});
+  assert.equal(state.attempted,attempted);
+});
+
+test('a nested block survives a JSON round trip and the receipt hash still matches', async t => {
+  const file = workspace(t);
+  const sponsor = {_key:'sponsor',_type:'textBlock',title:'Choosing a club',richText:[
+    {_key:'p1',_type:'block',style:'normal',markDefs:[],children:[{_key:'s1',_type:'span',text:'Supported by ',marks:[]}]},
+    {_key:'sp',_type:'sponsorPlacement',placement:{_type:'reference',_ref:'sponsor-1'},variant:'inline'},
+  ]};
+  const live = {...structuredClone(original),pageBuilder:[original.pageBuilder[0],{...sponsor,_key:'intro'},...original.pageBuilder.slice(2)]};
+  const {api,state} = mockSanity(live,true);
+  await refresh(file,false,api);
+  const plan = await publish('/local-clubs',true,undefined,api);
+  assert.ok('draftStatus' in plan);
+  assert.equal(plan.draftStatus,'matches receipt');
+  assert.ok('mutations' in plan && plan.mutations);
+  const [,intro] = plan.mutations[1].patch.set.pageBuilder;
+  assert.deepEqual(intro,live.pageBuilder[1]);
+  assert.equal(state.attempted,1);
+});
+

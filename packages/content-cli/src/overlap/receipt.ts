@@ -75,6 +75,12 @@ export function removeOverlapReceipt(hash: string, dir?: string) {
   catch (error) { if ((error as NodeJS.ErrnoException).code !== 'ENOENT') throw error; }
 }
 
+// Keeps a receipt that is still valid; removes one that has expired or lacks query/page evidence.
+export function removeExpiredOverlapReceipt(hash: string, dir?: string) {
+  if (!existsSync(overlapReceiptPath(hash,dir))) return;
+  if (!loadOverlapReceipt(hash,dir)) removeOverlapReceipt(hash,dir);
+}
+
 export function requireOverlapReceipt(hash: string, dir?: string, allowMissing = false) {
   const receipt = loadOverlapReceipt(hash,dir);
   if (!receipt) {

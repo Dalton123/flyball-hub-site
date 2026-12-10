@@ -5,7 +5,7 @@ import type { Sanity } from '../sanity.js';
 import { decide, overlapFixes, OverlapError, type Judgement, type Notice } from './decisions.js';
 import { loadQueryCache, siteUrls } from './gsc.js';
 import { fingerprintRivals, jevExcerpt, jevSharedQueries, livePages, planSlots, retrieve, sitePairs, topic } from './retrieval.js';
-import { invalidateOverlapReceipt, loadOverlapReceipt, overlapReceiptPath, removeOverlapReceipt, saveOverlapReceipt } from './receipt.js';
+import { invalidateOverlapReceipt, loadOverlapReceipt, overlapReceiptPath, removeExpiredOverlapReceipt, saveOverlapReceipt } from './receipt.js';
 
 type Inputs = {file?:string; title?:string; query?:string; gsc?:string; plan?:string; receipt?:string; site?:boolean};
 
@@ -26,7 +26,7 @@ export async function overlap(input: Inputs, deps: {api?:Pick<Sanity,'query'>; a
   const hash = draft?.contentHash;
   const cache = loadQueryCache(input.gsc);
   const gsc = {file:cache.file, available:cache.available};
-  if (hash && !gsc.available) removeOverlapReceipt(hash, input.receipt);
+  if (hash && !gsc.available) removeExpiredOverlapReceipt(hash, input.receipt);
   const pages = await livePages(deps.api);
   const target = pages.find(page => page.id === candidate.targetId || page.path === candidate.targetPath);
   if (target && !draft?.data.title && !draft?.data.name) {
