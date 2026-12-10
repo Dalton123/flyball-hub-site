@@ -126,3 +126,29 @@ test('--credit cannot replace a Sanity asset\'s stored credit', async t => {
   const asset = {tags:[], creditLine:'Jo / Pexels', source:{url:'https://www.pexels.com/photo/dog-1/'}};
   await assert.rejects(useImage(file, assetId, {alt:'Dogs racing', credit:'Anything I like', dryRun:true}, apiWith(asset), rejectFetch, rejectUpload), /stored credit/);
 });
+test('a Pexels page credit does not license an off-site imageUrl that is actually fetched', async t => {
+  const offsite = 'https://cdn.example.net/dog.jpg';
+  const file = draft(t, [{url:photo, imageUrl:offsite, alt:'Dog running', credit:'Jo / Pexels'}]);
+  await assert.rejects(useImage(file, offsite, {alt:'A dog running', dryRun:true}, apiWith([]), rejectFetch, rejectUpload), /only counts for an image from that site/);
+});
+test('a candidate credit never overwrites a Sanity asset\'s stored credit', async t => {
+  const file = draft(t, [{asset:assetId, url:photo, alt:'Dogs racing', credit:'Someone Else / Pexels, Pexels licence'}]);
+  const mutations: any[] = [];
+  const asset = {tags:[], creditLine:'Jo / Pexels', source:{url:'https://www.pexels.com/photo/dog-1/'}};
+  const api: Sanity = {query: async <T>() => asset as T, mutate: async changes => { mutations.push(...changes); return {}; }};
+  const result = await useImage(file, photo, {alt:'Dogs racing'}, api, rejectFetch, rejectUpload);
+  assert.equal(result.credit, 'Jo / Pexels');
+  assert.equal(mutations[0].patch.set.creditLine, undefined);
+});
+test('an upload that Sanity deduplicates keeps the existing asset\'s credit', async t => {
+  const previousKey = process.env.PEXELS_API_KEY; process.env.PEXELS_API_KEY = 'test-key';
+  t.after(() => { if (previousKey === undefined) delete process.env.PEXELS_API_KEY; else process.env.PEXELS_API_KEY = previousKey; });
+  const file = draft(t);
+  const mutations: any[] = [];
+  const api: Sanity = {query: async <T>() => [{tags:[], creditLine:'Jo / Pexels'}] as T, mutate: async changes => { mutations.push(...changes); return {}; }};
+  const upload: Upload = async () => assetId;
+  await assert.rejects(useImage(file, photo, {alt:'A dog by a tree', credit:'Anything I like'}, api, pexelsFetch, upload), /stored credit/);
+  const result = await useImage(file, photo, {alt:'A dog by a tree'}, api, pexelsFetch, upload);
+  assert.equal(result.credit, 'Jo / Pexels');
+  assert.equal(mutations[0].patch.set.creditLine, undefined);
+});

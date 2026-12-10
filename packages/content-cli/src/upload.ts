@@ -73,14 +73,18 @@ export async function useImage(file: string, source: string, opts: { alt: string
   const candidateCredit = text(candidate?.credit);
   const requestedCredit = text(opts.credit);
   let credit = requestedCredit || candidateCredit;
+  // Set when a Pexels or Unsplash credit is the only licence evidence: then the image actually fetched must come from that host.
+  let needsLicensedHost = false;
   if (candidate) {
     if (matches.some(c => permissionUnconfirmed(c.tags) || UNCONFIRMED.test([c.licence, c.credit, c.note].join(' ')))) {
       throw new ImageSafetyError('Candidate permission is unconfirmed');
     }
     const licence = text(candidate.licence);
-    // A credit naming Pexels or Unsplash proves a licence only when the image is hosted there.
-    const creditProves = LICENSED_CREDIT.test(candidateCredit) || (HOST_CREDIT.test(candidateCredit) && licensedSource(text(candidate.url) || text(candidate.imageUrl) || source));
-    if ((!licence || UNKNOWN_LICENCE.test(licence)) && !creditProves) throw new ImageSafetyError('Candidate needs a licence or confirmed permission');
+    const licenceGiven = Boolean(licence) && !UNKNOWN_LICENCE.test(licence);
+    if (!licenceGiven && !LICENSED_CREDIT.test(candidateCredit)) {
+      if (!HOST_CREDIT.test(candidateCredit)) throw new ImageSafetyError('Candidate needs a licence or confirmed permission');
+      needsLicensedHost = true;
+    }
     if (!text(candidate.alt) || !candidateCredit) throw new ImageSafetyError('Candidate needs alt text and credit');
     if (requestedCredit && requestedCredit !== candidateCredit) throw new ImageSafetyError('--credit must match the candidate credit');
   }
@@ -90,17 +94,25 @@ export async function useImage(file: string, source: string, opts: { alt: string
     ? [candidate.asset, candidate.assetRef].find(value => ASSET_ID.test(text(value)))
     : undefined;
   const assetRef = ASSET_ID.test(source) ? source : candidateAsset;
+  let storedCredit = '';
   if (assetRef) {
     api ??= client();
     const asset = await api.query<Asset | null>(`*[_type == "sanity.imageAsset" && _id == $id][0]{${assetTags},creditLine,source}`, {id:assetRef});
     if (!asset || permissionUnconfirmed(asset.tags) || UNCONFIRMED.test(text(asset.creditLine))) throw new ImageSafetyError('Sanity asset permission is unconfirmed');
     if (!candidate && !licensedSource(asset.source?.url || '')) throw new ImageSafetyError('Choose a draft image candidate or an image from a licensed source');
-    const stored = text(asset.creditLine);
-    if (stored && requestedCredit && requestedCredit !== stored) throw new ImageSafetyError('--credit must match the asset\'s stored credit');
-    credit ||= stored;
-  } else if (!candidate && !licensedSource(source)) {
-    throw new ImageSafetyError('Choose a draft image candidate or an image from a licensed source');
+    if (needsLicensedHost && !licensedSource(asset.source?.url || '')) throw new ImageSafetyError('Candidate needs a licence or confirmed permission: a Pexels or Unsplash credit only counts for an image from that site');
+    storedCredit = text(asset.creditLine);
+  } else {
+    if (!candidate && !licensedSource(source)) throw new ImageSafetyError('Choose a draft image candidate or an image from a licensed source');
+    if (needsLicensedHost && !licensedSource(source)) throw new ImageSafetyError('Candidate needs a licence or confirmed permission: a Pexels or Unsplash credit only counts for an image from that site');
   }
+  // An existing asset keeps its stored credit; nothing here may overwrite it.
+  const keepStored = () => {
+    if (!storedCredit) return;
+    if (requestedCredit && requestedCredit !== storedCredit) throw new ImageSafetyError('--credit must match the asset\'s stored credit');
+    credit = storedCredit;
+  };
+  keepStored();
   if (!credit && !PEXELS_PAGE.test(source)) throw new ImageSafetyError('Give --credit for the image');
 
   const image = await resolveImage(assetRef || source, request, undefined, !candidate);
@@ -110,12 +122,15 @@ export async function useImage(file: string, source: string, opts: { alt: string
   if (!image.assetId) {
     // Sanity deduplicates uploads. Check the existing asset before sending matching bytes.
     const sha1 = createHash('sha1').update(image.bytes!).digest('hex');
-    const assets = await api.query<Asset[]>(`*[_type == "sanity.imageAsset" && sha1hash == $sha1]{${assetTags}}`, {sha1});
-    if (assets.some(asset => permissionUnconfirmed(asset.tags))) throw new ImageSafetyError('Matching Sanity asset permission is unconfirmed');
+    const assets = await api.query<Asset[]>(`*[_type == "sanity.imageAsset" && sha1hash == $sha1]{${assetTags},creditLine}`, {sha1});
+    if (assets.some(asset => permissionUnconfirmed(asset.tags) || UNCONFIRMED.test(text(asset.creditLine)))) throw new ImageSafetyError('Matching Sanity asset permission is unconfirmed');
+    storedCredit = assets.map(asset => text(asset.creditLine)).find(Boolean) || storedCredit;
+    keepStored();
   }
   if (opts.dryRun) return { file, source, alt, credit, wouldUpload: !image.assetId, assetId: image.assetId || null };
   const assetId = image.assetId || await upload(image.bytes!, image.contentType!, image.filename!);
-  const set: Record<string, unknown> = { altText: alt, creditLine: credit };
+  const set: Record<string, unknown> = { altText: alt };
+  if (!storedCredit) set.creditLine = credit;
   if (image.sourceUrl) set.source = { name: new URL(image.sourceUrl).hostname.replace(/^www\./, ''), url: image.sourceUrl };
   await api.mutate([{ patch: { id: assetId, set } }]);
   draft.data.image = { asset: { _ref: assetId }, alt };
