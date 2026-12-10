@@ -168,7 +168,9 @@ test('a refresh registered at the slot publish time suppresses a warning when th
     publications:[
       {id:'registered-refresh', path:examplePath, date:'2026-11-01', type:'refresh', publishedAt:'2026-11-01T06:10:00Z'},
       // A date-only registration reads as midnight UTC and must not match a 00:15Z slot.
-      {id:'date-only-refresh', path:'/blog/other-guide', date:'2026-11-02', type:'refresh', publishedAt:'2026-11-02'},
+      {id:'date-only-refresh', path:'/blog/other-guide', date:'2026-11-02', type:'refresh', publishedAt:'2026-11-02 '},
+      // A timestamp without a zone is ambiguous too.
+      {id:'zoneless-refresh', path:'/blog/third-guide', date:'2026-11-02', type:'refresh', publishedAt:'2026-11-02T00:20:00'},
     ],
   }));
   const result = await outcomes({action:'due', dir, plan}, {
@@ -177,7 +179,7 @@ test('a refresh registered at the slot publish time suppresses a warning when th
   });
   // Another refresh on the same date doesn't hide a slot that was never registered.
   assert.deepEqual(result.data.unmatchedRefreshes, ['Same-day unregistered refresh','Unregistered refresh']);
-  assert.equal(result.data.registered, 2);
+  assert.equal(result.data.registered, 3);
 });
 
 test('a draft path outside the content folder is not read', async t => {
@@ -593,6 +595,28 @@ test('a save refuses to overwrite a ledger changed on disk by another machine', 
     save({...original, startedOn:'2026-11-02'});
   }), {code:'OUTCOMES_BUSY', message:/changed on disk/});
   assert.deepEqual(readLedger(ledgerFile), synced);
+});
+
+test('a synced ledger landing right after this run renames its own write is not overwritten', async t => {
+  const dir = workspace(t);
+  const ledgerFile = join(dir, 'ledger.json');
+  const original: Ledger = {version:1, startedOn:'2026-11-01', publications:[], collected:[]};
+  const synced = JSON.stringify({...original, startedOn:'2026-10-01'});
+  const realRename = fs.renameSync;
+  t.mock.method(fs, 'renameSync', (from: fs.PathLike, to: fs.PathLike) => {
+    realRename(from, to);
+    // Syncthing replaces the ledger between our rename and anything we could read back.
+    if (String(to) === ledgerFile) writeFileSync(ledgerFile, synced);
+  });
+  syncBuiltinESMExports();
+  t.after(() => { t.mock.restoreAll(); syncBuiltinESMExports(); });
+  await assert.rejects(withLedgerLock(dir, async save => {
+    save(original);
+    t.mock.restoreAll();
+    syncBuiltinESMExports();
+    save({...original, startedOn:'2026-11-02'});
+  }), {code:'OUTCOMES_BUSY', message:/changed on disk/});
+  assert.equal(readFileSync(ledgerFile, 'utf8'), synced);
 });
 
 test('a second checkpoint refuses to save when the ledger lock token has changed', async t => {

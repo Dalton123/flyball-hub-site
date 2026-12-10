@@ -19,6 +19,10 @@ type Discovery = {publications: Publication[]; livePaths: Set<string>; unmatched
 type CommonOptions = {dir?: string; plan?: string};
 type Dependencies = {api?: Pick<Sanity, 'query'>; readGsc?: SearchReader; now?: Date; ga4?: Ga4Reader | null};
 
+// A full ISO timestamp with an explicit zone; date-only or zoneless values are ambiguous.
+const zonedTimestamp = (value: unknown): value is string =>
+  typeof value === 'string' && /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}(:\d{2}(\.\d+)?)?(Z|[+-]\d{2}:\d{2})$/.test(value) && Number.isFinite(Date.parse(value));
+
 function draftTarget(draft: string | undefined) {
   if (!draft) return {};
   try {
@@ -84,8 +88,8 @@ async function discover(options: CommonOptions, today: string, since: string, kn
       if (slotDate && [...known.values()].some(publication => {
         if (publication.type !== 'refresh') return false;
         if (page) return publication.path === page.path && publication.date === slotDate;
-        const registered = isDay(publication.publishedAt) ? NaN : Date.parse(publication.publishedAt ?? '');
-        return Number.isFinite(slotTimestamp) && Number.isFinite(registered) && Math.abs(slotTimestamp - registered) <= 60 * 60 * 1000;
+        if (!zonedTimestamp(slot.published_at) || !zonedTimestamp(publication.publishedAt)) return false;
+        return Math.abs(Date.parse(slot.published_at!) - Date.parse(publication.publishedAt!)) <= 60 * 60 * 1000;
       })) continue;
       unmatchedRefreshes.push(planSlotLabel(slot));
       continue;
