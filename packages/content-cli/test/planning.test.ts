@@ -53,3 +53,11 @@ test('new-topic scoring treats absent page metrics as unknown and keeps supplied
  assert.match(state.search_evidence_interpretation,/unknown demand/);
  assert.equal(state.candidate.evidence.search_opportunity.related_queries[0].impressions,40);
 });
+
+test('dated pipeline files use the local calendar day and the GSC folder is configurable', async () => {
+  const { today, gscDir } = await import('../src/planning/commands.js');
+  assert.equal(today(new Date(2026, 11, 10, 3, 0)), '2026-12-10');
+  const before = process.env.FLYBALL_GSC_DIR; process.env.FLYBALL_GSC_DIR = '/tmp/gsc';
+  assert.equal(gscDir(), '/tmp/gsc');
+  if (before === undefined) delete process.env.FLYBALL_GSC_DIR; else process.env.FLYBALL_GSC_DIR = before;
+});
