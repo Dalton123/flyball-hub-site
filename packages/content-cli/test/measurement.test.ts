@@ -161,11 +161,15 @@ test('a refresh registered at the slot publish time suppresses a warning when th
   writeFileSync(plan, JSON.stringify({slots:[
     {status:'published', type:'refresh', date:'2026-11-01', published_at:'2026-11-01T06:30:00Z', draft:'drafts/missing.md'},
     {status:'published', type:'refresh', date:'2026-11-01', published_at:'2026-11-01T09:30:00Z', draft:'drafts/also-missing.md', title:'Same-day unregistered refresh'},
-    {status:'published', type:'refresh', date:'2026-11-02', title:'Unregistered refresh'},
+    {status:'published', type:'refresh', date:'2026-11-02', published_at:'2026-11-02T00:15:00Z', draft:'drafts/missing-too.md', title:'Unregistered refresh'},
   ]}));
   writeFileSync(join(dir, 'ledger.json'), JSON.stringify({
     version:1, startedOn:'2026-11-01', collected:[],
-    publications:[{id:'registered-refresh', path:examplePath, date:'2026-11-01', type:'refresh', publishedAt:'2026-11-01T06:10:00Z'}],
+    publications:[
+      {id:'registered-refresh', path:examplePath, date:'2026-11-01', type:'refresh', publishedAt:'2026-11-01T06:10:00Z'},
+      // A date-only registration reads as midnight UTC and must not match a 00:15Z slot.
+      {id:'date-only-refresh', path:'/blog/other-guide', date:'2026-11-02', type:'refresh', publishedAt:'2026-11-02'},
+    ],
   }));
   const result = await outcomes({action:'due', dir, plan}, {
     api:publishedDocs({...guide, publishedAt:undefined, _updatedAt:'2026-11-10T14:00:00Z'}),
@@ -173,7 +177,7 @@ test('a refresh registered at the slot publish time suppresses a warning when th
   });
   // Another refresh on the same date doesn't hide a slot that was never registered.
   assert.deepEqual(result.data.unmatchedRefreshes, ['Same-day unregistered refresh','Unregistered refresh']);
-  assert.equal(result.data.registered, 1);
+  assert.equal(result.data.registered, 2);
 });
 
 test('a draft path outside the content folder is not read', async t => {
@@ -548,6 +552,33 @@ test('two contenders for one stale lock allow only one callback and save', async
   assert.equal(failures[0].reason.code, 'OUTCOMES_BUSY');
   assert.equal(entered.length, 1);
   assert.equal(readLedger(ledgerFile).publications[0].id, entered[0]);
+});
+
+test('a ledger that cannot be read releases the lock', async t => {
+  const dir = workspace(t);
+  mkdirSync(join(dir, 'ledger.json'));
+  await assert.rejects(withLedgerLock(dir, async () => assert.fail('Unexpected run')), (error: NodeJS.ErrnoException) => error.code === 'EISDIR');
+  rmSync(join(dir, 'ledger.json'), {recursive:true});
+  await withLedgerLock(dir, async save => save({version:1, startedOn:'2026-11-01', publications:[], collected:[]}));
+  assert.equal(readLedger(join(dir, 'ledger.json')).startedOn, '2026-11-01');
+});
+
+test('a draft file at the top of the content folder whose name starts with two dots still resolves', async t => {
+  const dir = workspace(t);
+  writeFileSync(join(dir, '..draft.md'), '---\nslug: example-guide\n---\n');
+  const previousContentDir = process.env.FLYBALL_CONTENT_DIR;
+  process.env.FLYBALL_CONTENT_DIR = dir;
+  t.after(() => {
+    if (previousContentDir === undefined) delete process.env.FLYBALL_CONTENT_DIR;
+    else process.env.FLYBALL_CONTENT_DIR = previousContentDir;
+  });
+  const plan = join(dir, 'plan.json');
+  writeFileSync(plan, JSON.stringify({slots:[{status:'published', type:'refresh', date:'2026-11-01', draft:'..draft.md'}]}));
+  const result = await outcomes({action:'due', dir, plan, backfill}, {
+    api:publishedDocs({...guide, publishedAt:undefined, _updatedAt:'2026-11-01T14:00:00Z'}),
+    now:new Date('2026-11-11T14:00:00Z'),
+  });
+  assert.deepEqual(result.data.unmatchedRefreshes, []);
 });
 
 test('a save refuses to overwrite a ledger changed on disk by another machine', async t => {

@@ -66,11 +66,14 @@ export function readLedger(file: string, required = false, today = searchDate(ne
   }
 }
 
+// Returns the exact text written, so a caller can tell its own write from a later one.
 export function writeLedger(file: string, ledger: Ledger) {
   const temp = `${file}.${randomUUID()}.tmp`;
+  const text = JSON.stringify(ledger, null, 2) + '\n';
   try {
-    writeFileSync(temp, JSON.stringify(ledger, null, 2) + '\n', {flag:'wx', mode:0o600});
+    writeFileSync(temp, text, {flag:'wx', mode:0o600});
     renameSync(temp, file);
+    return text;
   } catch {
     throw new MeasurementError('OUTCOMES_LEDGER_INVALID', 'The outcomes ledger could not be saved.');
   } finally {
@@ -202,20 +205,22 @@ export async function withLedgerLock<T>(dir: string, run: (save: (ledger: Ledger
   // The lock only excludes processes on this machine. If the folder is synced, a write
   // from another machine can arrive while we hold it: refuse to overwrite one.
   const ledgerFile = join(dir, 'ledger.json');
+  const sha = (data: string | Buffer) => createHash('sha256').update(data).digest('hex');
   const ledgerHash = () => {
-    try { return createHash('sha256').update(readFileSync(ledgerFile)).digest('hex'); }
+    try { return sha(readFileSync(ledgerFile)); }
     catch (error) { if ((error as NodeJS.ErrnoException).code === 'ENOENT') return 'absent'; throw error; }
   };
-  let knownHash = ledgerHash();
   try {
+    let knownHash = ledgerHash();
     return await run(ledger => {
       if (!updateLock(dir, contents, () => {
         if (!ownsLock()) throw busy();
         if (ledgerHash() !== knownHash) {
           throw new MeasurementError('OUTCOMES_BUSY', 'The outcomes ledger changed on disk while this run held the lock, probably from another machine.');
         }
-        writeLedger(ledgerFile, ledger);
-        knownHash = ledgerHash();
+        // Hash what this run wrote, not what is on disk afterwards: a synced file landing
+        // just after the rename must not become the expected state.
+        knownHash = sha(writeLedger(ledgerFile, ledger));
       })) throw busy();
     });
   } finally {

@@ -1,4 +1,4 @@
-import { isAbsolute, join, relative, resolve } from 'node:path';
+import { isAbsolute, join, relative, resolve, sep } from 'node:path';
 import matter from 'gray-matter';
 import { aggregatePageRows, contentDir, readSearchRows, type SearchReader } from '../overlap/gsc.js';
 import { pathFor } from '../overlap/retrieval.js';
@@ -24,7 +24,7 @@ function draftTarget(draft: string | undefined) {
   try {
     const target = resolve(contentDir(), draft);
     const inside = relative(contentDir(), target);
-    if (!inside || inside.startsWith('..') || isAbsolute(inside)) return {};
+    if (!inside || inside === '..' || inside.startsWith(`..${sep}`) || isAbsolute(inside)) return {};
     const {data} = matter.read(target, {engines:{javascript:() => ({})}});
     const text = (value: unknown) => typeof value === 'string' ? value.trim() || undefined : undefined;
     return {id:text(data.sanity_id), slug:text(data.target_slug) ?? text(data.slug)};
@@ -84,7 +84,7 @@ async function discover(options: CommonOptions, today: string, since: string, kn
       if (slotDate && [...known.values()].some(publication => {
         if (publication.type !== 'refresh') return false;
         if (page) return publication.path === page.path && publication.date === slotDate;
-        const registered = Date.parse(publication.publishedAt ?? '');
+        const registered = isDay(publication.publishedAt) ? NaN : Date.parse(publication.publishedAt ?? '');
         return Number.isFinite(slotTimestamp) && Number.isFinite(registered) && Math.abs(slotTimestamp - registered) <= 60 * 60 * 1000;
       })) continue;
       unmatchedRefreshes.push(planSlotLabel(slot));
