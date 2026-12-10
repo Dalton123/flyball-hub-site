@@ -1,0 +1,116 @@
+import { unlinkSync } from 'node:fs';
+import { draftHash, receiptForDocument, receiptPath, type Receipt } from './receipt.js';
+import { JSDOM } from 'jsdom';
+import { deployStatus, dispatchPublish } from './deploy.js';
+export { deployStatus } from './deploy.js';
+import { marked } from 'marked';
+import { client, findDocument, type Doc, type Sanity } from './sanity.js';
+import { makeDocument, readDraft, toMarkdown, validate } from './content.js';
+
+export function publishMutations(draft: Doc, published?: Doc, receipt?: Receipt): Doc[] {
+  if (!draft._id?.startsWith('drafts.') || !draft._rev) throw new Error('Draft ID and revision required');
+  const id = draft._id.slice(7);
+  if (published && published._type !== draft._type) throw new Error('Published and draft types differ');
+  const guardField = typeof draft.title === 'string' ? 'title' : typeof draft.name === 'string' ? 'name' : undefined;
+  if (!guardField) throw new Error('Draft title or name required for revision guard');
+  const fields = Object.fromEntries(Object.entries(draft).filter(([k]) => !k.startsWith('_')));
+  if (receipt) {
+    if (!published || receipt.id !== id || published._id !== id) throw new Error('Receipt does not match published document');
+    const changedOutsideReceipt = Object.keys({...published, ...draft}).filter(k => !k.startsWith('_') && !receipt.fields.some(f => f.field === k) && JSON.stringify(published[k]) !== JSON.stringify(draft[k]));
+    if (changedOutsideReceipt.length) throw new Error(`Draft has changes outside the refresh fields: ${changedOutsideReceipt.join(', ')}`);
+    const set: Doc = {}; const unset: string[] = [];
+    for (const {field} of receipt.fields) { if (field in draft) set[field] = draft[field]; else unset.push(field); }
+    return [{patch:{id:draft._id, ifRevisionID:draft._rev, set:{[guardField]:draft[guardField]}}}, {patch:{id, ifRevisionID:receipt.baseRevision, set, unset}}, {delete:{id:draft._id}}];
+  }
+  const publishedMutation = published
+    ? { patch: {id, ifRevisionID: published._rev, set: fields, unset: Object.keys(published).filter(k => !k.startsWith('_') && !(k in fields))} }
+    : { create: { _id: id, _type: draft._type, ...fields } };
+  if (published && !published._rev) throw new Error('Published revision required');
+  return [{patch:{id:draft._id, ifRevisionID:draft._rev, set:{[guardField]:draft[guardField]}}}, publishedMutation, {delete:{id:draft._id}}];
+}
+export async function stage(file:string, dry:boolean, api?:Sanity) {
+  const {data, content} = readDraft(file);
+  const report = await validate(data, content, api || {query: (...args) => client().query(...args), mutate: (...args) => client().mutate(...args)});
+  if (!report.valid) throw new Error(`Validation failed: ${report.issues.filter(i => i.severity === 'ERROR').map(i => i.message).join('; ')}`);
+  const doc = makeDocument(data, content); doc._id = `drafts.${doc._id}`;
+  if (dry) return {dryRun:true, document:doc};
+  api ||= client();
+  const conflicts = await api.query<Doc[]>('*[(_id == $draft || _id == $published || (slug.current == $slug && _type == $type))]{...}', {draft:doc._id,published:doc._id.slice(7),slug:doc.slug.current,type:doc._type}, true);
+  if (conflicts.some(d => d._id !== doc._id)) throw new Error('A document with this ID or slug already exists; use the approved targeted refresh workflow');
+  const existing = conflicts.find(d => d._id === doc._id);
+  if (existing && !existing._rev) throw new Error('Existing draft revision required');
+  const mutation = existing ? {patch:{id:doc._id,ifRevisionID:existing._rev,set:Object.fromEntries(Object.entries(doc).filter(([k]) => !k.startsWith('_'))),unset:Object.keys(existing).filter(k => !k.startsWith('_') && !(k in doc))}} : {create:doc};
+  return {dryRun:false, result:await api.mutate([mutation])};
+}
+export async function publish(slug:string, dry:boolean, file?:string, api?:Sanity) {
+  if (file && !dry) throw new Error('--file is only supported with --dry-run');
+  if (file) { const {data,content} = readDraft(file); const doc = makeDocument(data,content); if (![doc.slug.current, doc.slug.current.split('/').pop()].includes(slug)) throw new Error('Fixture slug does not match'); return {dryRun:true, document:doc, mutation:'Would promote a staged draft using its fetched revision; no draft was read or changed'}; }
+  api ||= client(); const draft = await findDocument(api, slug, true);
+  const published = await api.query<Doc | null>('*[_id == $id][0]', {id:draft._id.slice(7)});
+  const receipt = receiptForDocument(draft._id.slice(7), draft.slug?.current || slug);
+  const draftStatus = receipt ? (draftHash(draft) === receipt.draftHash ? 'matches receipt' : 'changed since receipt; review Studio edits') : 'no refresh receipt';
+  const mutations = publishMutations(draft, published || undefined, receipt);
+  if (dry) return {dryRun:true, draftStatus, mutations};
+  if (receipt) console.error(`Refresh draft: ${draftStatus}`);
+  const result = await api.mutate(mutations);
+  if (receipt) {
+    try { unlinkSync(receiptPath(receipt.slug)); }
+    catch (error) { throw new Error(`Sanity publish succeeded, but receipt removal failed; inspect the published document before retrying: ${(error as Error).message}`); }
+  }
+  try {
+    const publishId = dispatchPublish();
+    const deploy = await deployStatus(true, 600, publishId);
+    const verification = await verify(slug, api);
+    if (!verification.valid) throw new Error(`Live verification failed: ${JSON.stringify(verification)}`);
+    return {dryRun:false,result,draftStatus,deploy,verification};
+  } catch (error) { throw new Error(`Sanity publish succeeded, but deploy or verification failed: ${(error as Error).message}`); }
+}
+export async function verify(slug:string, api:Sanity = client()) {
+  const doc = await findDocument(api,slug); if (doc._type !== 'blog') throw new Error('verify currently supports blog posts');
+  const path = doc.slug?.current; if (typeof path !== 'string' || !path.startsWith('/blog/')) throw new Error('Invalid blog slug');
+  const base = 'https://www.flyballhub.com';
+  const urls = [base+path, base+'/blog', base+'/sitemap.xml'];
+  const responses = await Promise.all(urls.map(async url => { const response=await fetch(url,{signal:AbortSignal.timeout(20000)}); return {url,status:response.status,body:await response.text()}; }));
+  const page = new JSDOM(responses[0].body).window.document;
+  const index = new JSDOM(responses[1].body).window.document;
+  const checks = {page:responses[0].status === 200, title:(page.querySelector('h1')?.textContent || '').trim() === doc.title, index:responses[1].status === 200 && [...index.querySelectorAll('a[href]')].some(a => new URL(a.getAttribute('href')!,base).pathname.replace(/\/$/,'') === path.replace(/\/$/,'')), sitemap:responses[2].status === 200 && responses[2].body.includes(base+path)};
+  return {valid:Object.values(checks).every(Boolean),checks,urls};
+}
+export function classifyLink(url:string,status:number,finalUrl=url) {
+  const original = new URL(url); const u = new URL(finalUrl); const host = u.hostname.toLowerCase();
+  const originalHost = original.hostname.toLowerCase();
+  const amazon = /(^|\.)amazon\.[a-z.]+$/.test(host) || /(^|\.)(amzn\.to|amzn\.com)$/.test(host);
+  const awin = /(^|\.)(awin1\.com|awin\.com)$/.test(originalHost);
+  const issues:string[]=[];
+  if (amazon && u.searchParams.get('tag') !== 'flyballhub-21') issues.push('Missing Amazon tag flyballhub-21');
+  if (amazon && /^\/s\/?$/.test(u.pathname)) issues.push('Amazon search URL; use an exact product page');
+  if (awin && !original.searchParams.get('awc') && !original.searchParams.get('awinaffid')) issues.push('Missing Awin ID');
+  const state = issues.length ? 'fail' : amazon && status === 503 ? 'unverified' : status >= 200 && status < 400 ? 'pass' : 'fail';
+  return {url,finalUrl,status,state,issues,stock: amazon || awin ? 'unverified' : 'not-applicable'};
+}
+export async function linksVerify(input:string, api?:Sanity) {
+  let body:string;
+  if (input.endsWith('.md')) body=readDraft(input).content;
+  else { api ||= client(); const doc=await findDocument(api,input); body=toMarkdown(doc.richText); }
+  const links:string[]=[];
+  marked.walkTokens(marked.lexer(body), token => {if (token.type === 'link' && /^https?:\/\//i.test(token.href)) links.push(token.href);});
+  // Lossless block comments can contain affiliate annotations and Studio-only blocks.
+  for (const match of body.matchAll(/^<!-- flyball:block (.+) -->$/gm)) {
+    const block=JSON.parse(match[1]);
+    for (const mark of block.markDefs || []) { const href=mark.href || mark.customLink?.external; if (typeof href === 'string' && /^https?:\/\//i.test(href)) links.push(href); }
+  }
+  const results = await Promise.all([...new Set(links)].map(async url => {
+    try { let res=await fetch(url,{method:'HEAD',redirect:'follow',signal:AbortSignal.timeout(15000)}); if ([403,405].includes(res.status)) res=await fetch(url,{redirect:'follow',signal:AbortSignal.timeout(15000)}); return classifyLink(url,res.status,res.url); }
+    catch(e) { return {url,status:0,state:'fail',issues:[(e as Error).message]}; }
+  }));
+  return {valid:results.every(r=>r.state === 'pass' && (!('stock' in r) || r.stock !== 'unverified')),results};
+}
+export async function diff(file:string,api:Sanity = client()) {
+  const {data,content}=readDraft(file); const local=makeDocument({...data,sanity_id:undefined,_rev:undefined},content);
+  const live=await findDocument(api,data.sanity_id || local.slug.current);
+  const keys=new Set([...Object.keys(local),...Object.keys(live)].filter(k=>!k.startsWith('_') && k !== 'richText'));
+  const fields=[...keys].sort().filter(k=>JSON.stringify(local[k]??null)!==JSON.stringify(live[k]??null)).map(k=>({field:k,local:local[k]??null,live:live[k]??null}));
+  const localBody=toMarkdown(local.richText), liveBody=toMarkdown(live.richText);
+  return {id:live._id,fields,body:{changed:localBody!==liveBody,local:localBody,live:liveBody}};
+}
+export async function validateFile(file:string,api:Sanity = client()) { const {data,content}=readDraft(file); return validate(data,content,api); }
