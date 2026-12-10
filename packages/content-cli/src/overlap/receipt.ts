@@ -114,8 +114,9 @@ export function requireOverlapReceipt(hash: string, dir?: string, allowMissing =
 }
 
 // Bind the exact document sent to Sanity, including the generated Portable Text keys.
+// Replaces an existing binding, so restaging repairs a corrupt one.
 export function recordStagedOverlap(doc: Doc, contentHash: string, dir = receiptDir()) {
-  writeAtomically(join(dir, 'staged', `${draftHash(doc)}.json`), {contentHash});
+  writeAtomically(join(dir, 'staged', `${draftHash(doc)}.json`), {contentHash}, true);
 }
 
 export function requireStagedOverlap(doc: Doc, dir = receiptDir(), allowMissing = false) {

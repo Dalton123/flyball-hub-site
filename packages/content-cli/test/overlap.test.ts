@@ -1,13 +1,13 @@
 import test, {type TestContext} from 'node:test';
 import assert from 'node:assert/strict';
 import { spawnSync } from 'node:child_process';
-import { mkdtempSync, existsSync, readFileSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
+import { mkdtempSync, existsSync, readdirSync, readFileSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { overlap } from '../src/overlap/command.js';
 import { decide } from '../src/overlap/decisions.js';
-import { overlapReceiptPath } from '../src/overlap/receipt.js';
+import { overlapReceiptPath, recordStagedOverlap, requireStagedOverlap } from '../src/overlap/receipt.js';
 import { loadQueryCache } from '../src/overlap/gsc.js';
 import { livePages } from '../src/overlap/retrieval.js';
 import { audit, scoreTopics, today } from '../src/planning/commands.js';
@@ -343,6 +343,9 @@ test('without GSC rows overlap retires a passing receipt first and keeps a block
   assert.ok(blockedRerun.notices.some(notice => notice.code === 'INTENT_OVERLAP'));
   assert.equal(existsSync(receipt),true,'a blocking receipt survives a run without GSC rows');
   await assert.rejects(stage(file,true,empty,{receipt:ws.dir}),{code:'INTENT_OVERLAP'});
+  setEnv(t,'FLYBALL_ALLOW_NO_OVERLAP','1');
+  await assert.rejects(stage(file,true,empty,{receipt:ws.dir,noOverlapReceipt:true,reason:'Recovery approval'}),{code:'INTENT_OVERLAP'},
+    'the override cannot clear a kept blocking receipt');
 
   const missingFile = await overlap({...input,gsc:join(ws.dir,'missing.json')},distinct);
   assert.equal(missingFile.notices.at(-1)?.code,'OVERLAP_GSC_UNAVAILABLE');
@@ -529,7 +532,7 @@ test('a corrupt receipt fails stage with its path and is replaced by an overlap 
   for (const content of corrupt) {
     writeFileSync(receipt,content);
     await assert.rejects(stage(file,true,empty,{receipt:ws.dir}),(error:{code:string;message:string;next:string}) =>
-      error.code === 'OVERLAP_RECEIPT_INVALID' && error.message.includes(receipt) && /replaces the receipt/.test(error.next));
+      error.code === 'OVERLAP_RECEIPT_INVALID' && error.message.includes(receipt) && /replaces the receipt/.test(error.next) && /stage <file> again/.test(error.next));
     const outage = await overlap({file,receipt:ws.dir,gsc:legacy},deps);
     assert.equal(outage.notices.at(-1)?.code,'OVERLAP_GSC_UNAVAILABLE');
     assert.equal(readFileSync(receipt,'utf8'),content,'a run without GSC rows leaves a corrupt receipt in place');
@@ -537,4 +540,19 @@ test('a corrupt receipt fails stage with its path and is replaced by an overlap 
     assert.equal(ready.data.receipt,receipt);
     assert.equal(JSON.parse(readFileSync(receipt,'utf8')).version,2);
   }
+});
+
+test('restaging replaces a corrupt staged binding',async t => {
+  const ws = workspace(t);
+  const file = ws.write('draft.md',readFileSync(example,'utf8').replace('Synthetic example','Best Dog Training Treats'));
+  const current = ws.write('current.json',{gsc_query_page_rows:[]});
+  const {contentHash} = readDraft(file);
+  await overlap({file,receipt:ws.dir,gsc:current},{api:readPages(otherTreats),ask:async () => judgement('distinct',.90,.10)});
+  const doc = {_id:'drafts.blog-x',_type:'blog',title:'Draft article',slug:{current:'/blog/x'}};
+  recordStagedOverlap(doc,contentHash,ws.dir);
+  const [binding] = readdirSync(join(ws.dir,'staged')).map(name => join(ws.dir,'staged',name));
+  writeFileSync(binding,'{not json');
+  assert.throws(() => requireStagedOverlap(doc,ws.dir),{code:'OVERLAP_RECEIPT_INVALID'});
+  recordStagedOverlap(doc,contentHash,ws.dir);
+  assert.equal(requireStagedOverlap(doc,ws.dir)?.contentHash,contentHash);
 });
