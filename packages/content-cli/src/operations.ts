@@ -1,17 +1,27 @@
-import { execFileSync } from 'node:child_process';
-import { setTimeout as delay } from 'node:timers/promises';
+import { unlinkSync } from 'node:fs';
+import { draftHash, receiptForDocument, receiptPath, type Receipt } from './receipt.js';
 import { JSDOM } from 'jsdom';
+import { deployStatus, dispatchPublish } from './deploy.js';
+export { deployStatus } from './deploy.js';
 import { marked } from 'marked';
 import { client, findDocument, type Doc, type Sanity } from './sanity.js';
 import { makeDocument, readDraft, toMarkdown, validate } from './content.js';
 
-export function publishMutations(draft: Doc, published?: Doc): Doc[] {
+export function publishMutations(draft: Doc, published?: Doc, receipt?: Receipt): Doc[] {
   if (!draft._id?.startsWith('drafts.') || !draft._rev) throw new Error('Draft ID and revision required');
   const id = draft._id.slice(7);
   if (published && published._type !== draft._type) throw new Error('Published and draft types differ');
   const guardField = typeof draft.title === 'string' ? 'title' : typeof draft.name === 'string' ? 'name' : undefined;
   if (!guardField) throw new Error('Draft title or name required for revision guard');
   const fields = Object.fromEntries(Object.entries(draft).filter(([k]) => !k.startsWith('_')));
+  if (receipt) {
+    if (!published || receipt.id !== id || published._id !== id) throw new Error('Receipt does not match published document');
+    const changedOutsideReceipt = Object.keys({...published, ...draft}).filter(k => !k.startsWith('_') && !receipt.fields.some(f => f.field === k) && JSON.stringify(published[k]) !== JSON.stringify(draft[k]));
+    if (changedOutsideReceipt.length) throw new Error(`Draft has changes outside the refresh fields: ${changedOutsideReceipt.join(', ')}`);
+    const set: Doc = {}; const unset: string[] = [];
+    for (const {field} of receipt.fields) { if (field in draft) set[field] = draft[field]; else unset.push(field); }
+    return [{patch:{id:draft._id, ifRevisionID:draft._rev, set:{[guardField]:draft[guardField]}}}, {patch:{id, ifRevisionID:receipt.baseRevision, set, unset}}, {delete:{id:draft._id}}];
+  }
   const publishedMutation = published
     ? { patch: {id, ifRevisionID: published._rev, set: fields, unset: Object.keys(published).filter(k => !k.startsWith('_') && !(k in fields))} }
     : { create: { _id: id, _type: draft._type, ...fields } };
@@ -37,33 +47,23 @@ export async function publish(slug:string, dry:boolean, file?:string, api?:Sanit
   if (file) { const {data,content} = readDraft(file); const doc = makeDocument(data,content); if (![doc.slug.current, doc.slug.current.split('/').pop()].includes(slug)) throw new Error('Fixture slug does not match'); return {dryRun:true, document:doc, mutation:'Would promote a staged draft using its fetched revision; no draft was read or changed'}; }
   api ||= client(); const draft = await findDocument(api, slug, true);
   const published = await api.query<Doc | null>('*[_id == $id][0]', {id:draft._id.slice(7)});
-  const mutations = publishMutations(draft, published || undefined);
-  if (dry) return {dryRun:true, mutations};
-  const started = new Date().toISOString();
+  const receipt = receiptForDocument(draft._id.slice(7), draft.slug?.current || slug);
+  const draftStatus = receipt ? (draftHash(draft) === receipt.draftHash ? 'matches receipt' : 'changed since receipt; review Studio edits') : 'no refresh receipt';
+  const mutations = publishMutations(draft, published || undefined, receipt);
+  if (dry) return {dryRun:true, draftStatus, mutations};
+  if (receipt) console.error(`Refresh draft: ${draftStatus}`);
   const result = await api.mutate(mutations);
+  if (receipt) {
+    try { unlinkSync(receiptPath(receipt.slug)); }
+    catch (error) { throw new Error(`Sanity publish succeeded, but receipt removal failed; inspect the published document before retrying: ${(error as Error).message}`); }
+  }
   try {
-    const deploy = await deployStatus(true, 600, started);
+    const publishId = dispatchPublish();
+    const deploy = await deployStatus(true, 600, publishId);
     const verification = await verify(slug, api);
     if (!verification.valid) throw new Error(`Live verification failed: ${JSON.stringify(verification)}`);
-    return {dryRun:false,result,deploy,verification};
+    return {dryRun:false,result,draftStatus,deploy,verification};
   } catch (error) { throw new Error(`Sanity publish succeeded, but deploy or verification failed: ${(error as Error).message}`); }
-}
-export async function deployStatus(wait:boolean, timeout:number, since?:string) {
-  const deadline = Date.now() + timeout * 1000;
-  do {
-    let rows: Doc[];
-    try { rows = JSON.parse(execFileSync('gh',['run','list','--repo','Dalton123/flyball-hub-site','--workflow','deploy-static.yml','--limit','10','--json','databaseId,status,conclusion,createdAt,url,headSha'],{encoding:'utf8',stdio:['ignore','pipe','pipe']})); }
-    catch { throw new Error('Cannot find or query deploy-static.yml; the workflow may not be merged or gh may need authentication'); }
-    const run = rows.find(r => !since || r.createdAt >= since);
-    if (run && (!wait || run.status === 'completed')) {
-      if (wait && run.conclusion !== 'success') throw new Error(`Deployment ${run.conclusion}: ${run.url}`);
-      return {run};
-    }
-    if (!wait) throw new Error('No deployment runs found');
-    if (Date.now() >= deadline) break;
-    await delay(Math.min(5000, deadline - Date.now()));
-  } while (Date.now() < deadline);
-  throw new Error(`Deployment did not complete within ${timeout}s`);
 }
 export async function verify(slug:string, api:Sanity = client()) {
   const doc = await findDocument(api,slug); if (doc._type !== 'blog') throw new Error('verify currently supports blog posts');
