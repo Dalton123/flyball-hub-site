@@ -8,4 +8,6 @@ status: draft
 sources: [https://example.org/reference]
 ---
 
+## Before leaving
+
 Use the [sample checklist](/blog/sample-checklist) before leaving.

@@ -5,10 +5,11 @@ import {calculateTopic} from '../src/planning/jev.js';
 import {scoreTopics} from '../src/planning/commands.js';
 import type {Jev,Result} from '../src/planning/jev.js';
 const answers=Object.fromEntries(Object.entries(topicQuestions).map(([key,q])=>[key,q.type==='score'?{type:'score',score:2,probabilities:{'0':0,'1':0,'2':1}}:{type:'noul',noul:key==='duplicate'?0.1:0.9}]));
+const noRivals={readPages:async()=>[],readCache:()=>({rows:[],available:false})};
 const mock:Jev=async()=>({model:'mock',answers,usage:{input_tokens:5,output_tokens:1}});
 test('all 27 bump truth table rows including uncertain cases',()=>{for(const d of ['yes','no','uncertain'] as const)for(const o of ['yes','no','uncertain'] as const)for(const dup of ['yes','no','uncertain'] as const){const expected=dup==='yes'?'ineligible':dup==='uncertain'?'review':d==='no'||o==='no'?'ineligible':d==='uncertain'||o==='uncertain'?'review':'eligible';assert.equal(bumpDecision(d,o,dup),expected,`${d}/${o}/${dup}`)}});
 test('Noul threshold boundaries hold for review',()=>{assert.equal(verdict(.3),'uncertain');assert.equal(verdict(.7),'uncertain');assert.throws(()=>verdict(NaN));});
-test('weighted scores and event bonus are applied to mocked results',async()=>{const r=await mock({},topicQuestions);assert.equal(calculateTopic(r,1).score,11);assert.equal(calculateTopic(r,.4).bump,'eligible');const scored=await scoreTopics([{title:'Example',event_id:null}], '2027-01-01',mock);assert.equal(scored[0].jev.score,10);});
+test('weighted scores and event bonus are applied to mocked results',async()=>{const r=await mock({},topicQuestions);assert.equal(calculateTopic(r,1).score,11);assert.equal(calculateTopic(r,.4).bump,'eligible');const scored=await scoreTopics([{title:'Example',event_id:null}], '2027-01-01',mock,noRivals);assert.equal(scored[0].jev.score,10);});
 test('missing score is an error',async()=>{const r=await mock({},topicQuestions);const broken:Result={...r,answers:{...r.answers}};delete broken.answers.seo;assert.throws(()=>calculateTopic(broken,0),/Missing score/)});
 
 test('bump enforces protected slots and records a reviewed swap',async()=>{
@@ -49,7 +50,7 @@ test('a pinned refresh below six is explained and never promoted',async()=>{
 test('new-topic scoring treats absent page metrics as unknown and keeps supplied evidence',async()=>{
  let state:any;const capture:Jev=async(s)=>{state=s;return mock(s,topicQuestions)};
  const candidate={title:'A new topic',event_id:null,evidence:{serp_gap:'Specific gap',search_opportunity:{related_queries:[{query:'related',impressions:40}]}}};
- await scoreTopics([candidate],'2027-01-01',capture);
+ await scoreTopics([candidate],'2027-01-01',capture,noRivals);
  assert.match(state.search_evidence_interpretation,/unknown demand/);
  assert.equal(state.candidate.evidence.search_opportunity.related_queries[0].impressions,40);
 });

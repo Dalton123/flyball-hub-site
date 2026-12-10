@@ -33,3 +33,19 @@ export function bumpDecision(dated:Verdict,official:Verdict,duplicate:Verdict):'
  if (dated==='uncertain'||official==='uncertain') return 'review';
  return 'eligible';
 }
+
+export const relationshipCriteria = {
+ distinct: 'The pages answer different searches and serve different reader tasks.',
+ complementary: 'Readers benefit from both pages because each answers a separate part of a related task.',
+ overlapping: 'The pages share substantial scope, but each has a meaningful angle the other does not cover.',
+ same_intent: 'Both pages promise essentially the same answer to the same reader task.',
+} as const;
+export type Relationship = keyof typeof relationshipCriteria;
+export const overlapQuestions = {
+ relationship: {
+  type:'choice',
+  instructions:'What is the relationship between candidate and rival for the target query and any shared search queries? Judge the reader’s underlying task from the titles, openings and headings.',
+  criteria:relationshipCriteria,
+ },
+ one_result:noul('For the target query, would a searcher be satisfied by either page alone?'),
+};

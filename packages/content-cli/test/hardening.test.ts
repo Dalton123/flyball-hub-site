@@ -54,7 +54,7 @@ test('publish rejects a stale published revision without deleting the draft',asy
   await assert.rejects(publish('test-post',false,undefined,mock),/revision conflict/);
   assert.equal(sent[1].patch.ifRevisionID,'rev1'); assert.equal(sent[2].delete.id,'drafts.post'); assert.equal(draft.title,'New'); assert.ok(loadReceipt('test-post'));
   draft={...draft,title:'Studio edit',_rev:'draft2'};
-  const preview=await publish('test-post',true,undefined,mock); assert.match(preview.draftStatus!,/changed since receipt/); assert.equal(preview.mutations![1].patch.set.title,'Studio edit');
+  const preview=await publish('test-post',true,undefined,mock); assert.ok('mutations' in preview); assert.match(preview.draftStatus!,/changed since receipt/); assert.equal(preview.mutations![1].patch.set.title,'Studio edit');
  } finally { if(old===undefined) delete process.env.FLYBALL_CONTENT_DIR; else process.env.FLYBALL_CONTENT_DIR=old; rmSync(dir,{recursive:true,force:true}); }
 });
 for(const [url,status,state] of [

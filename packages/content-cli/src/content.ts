@@ -1,3 +1,4 @@
+import { createHash } from 'node:crypto';
 import { readFileSync } from 'node:fs';
 import matter from 'gray-matter';
 import { marked } from 'marked';
@@ -52,7 +53,10 @@ export function toMarkdown(blocks: Doc[] = []): string {
     return `${h ? '#'.repeat(Number(h[1])) + ' ' : block.listItem ? (block.listItem === 'number' ? '1. ' : '- ') : block.style === 'blockquote' ? '> ' : ''}${text}`;
   }).join('\n\n');
 }
-export function readDraft(file: string) { return matter(readFileSync(file, 'utf8')); }
+export function readDraft(file: string) {
+  const source = readFileSync(file);
+  return {...matter(source.toString('utf8')), contentHash:createHash('sha256').update(source).digest('hex')};
+}
 export function makeDocument(data: Doc, body: string): Doc {
   const type = data.type || 'blog';
   return buildNewDocument(data, toBlocks(body), type, data.publishedAt || new Date().toISOString().slice(0,10));
@@ -79,12 +83,20 @@ export async function validate(data: Doc, body: string, api: Sanity) {
     let doc: Doc | undefined;
     try { doc = makeDocument(data, body); } catch (e) { error('SCHEMA', (e as Error).message); }
     blocks = doc?.richText || [];
-    const guide = /complete guide|ultimate guide|full guide|everything you|the only guide/i.test(data.title || '');
-    if (words < (guide ? 1500 : 600)) (guide ? error : warn)('WORD_COUNT', `${words} words; minimum ${guide ? 1500 : 600}`);
-    if (!/^##\s+\S/m.test(body)) error('HEADINGS', 'At least one H2 is required');
     if (data.type === undefined || data.type === 'blog') {
       if (!data.image?.asset?._ref || !data.image?.alt) error('IMAGE', 'Hero image asset reference and alt text required');
       if (!doc?.authors?.[0]?._ref) error('AUTHOR', 'An author reference is required');
+    }
+  }
+
+  if (checkBody) {
+    const slug = data.target_slug || data.slug;
+    const title = data.title || (fields ? data.seoTitle || (typeof slug === 'string' ? slug.replaceAll('-', ' ') : '') : '');
+    const guide = /complete guide|ultimate guide|full guide|everything you|the only guide/i.test(title);
+    if (guide && words < 1500) error('WORD_COUNT', `${words} words; minimum 1500`);
+    if (!guide && !fields && words < 600) warn('WORD_COUNT', `${words} words; minimum 600`);
+    if (!blocks.some(block => block._type === 'block' && block.style === 'h2') && !/^##\s+\S/m.test(prose)) {
+      error('HEADINGS', 'At least one H2 is required');
     }
   }
 

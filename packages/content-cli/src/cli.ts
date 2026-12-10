@@ -1,13 +1,23 @@
 import matter from 'gray-matter';
 import { planningCommands } from './planning/commands.js';
 import { client, findDocument } from './sanity.js';
-import { toMarkdown } from './content.js';
+import { readDraft, toMarkdown } from './content.js';
+import { offlineOverlap, overlap } from './overlap/command.js';
+import { overlapFixes, OverlapError, type Notice } from './overlap/decisions.js';
+import { requireOverlapReceipt } from './overlap/receipt.js';
 import { refresh } from './refresh.js';
 import { pickImages } from './images.js';
 import { useImage } from './upload.js';
 import { deployStatus, diff, EvidenceError, linksVerify, publish, stage, validateFile, verify } from './operations.js';
 
 type Handler = (args:string[],flags:Set<string>, options:Record<string,string>) => Promise<unknown>;
+const overlapOptions = (opts: Record<string,string>) => ({gsc:opts['--gsc'],plan:opts['--plan'],receipt:opts['--receipt']});
+const stageOptions = (flags: Set<string>, opts: Record<string,string>) => ({
+  receipt:opts['--receipt'], noOverlapReceipt:flags.has('--no-overlap-receipt'), reason:opts['--reason'],
+});
+class CommandOutput {
+  constructor(public data:unknown, public notices:Notice[] = [], public failure?:{code:string;message:string;next:string}) {}
+}
 const required = (arg:string|undefined, name:string) => { if (!arg) throw new Error(`Missing ${name}`); return arg; };
 // Register future command groups here (plan, audit, images) without changing dispatch.
 export const commands: Record<string,Handler> = {
@@ -18,28 +28,77 @@ export const commands: Record<string,Handler> = {
   async 'images use'(args,flags,opts) { return useImage(required(args[0],'file'), required(args[1],'source: Sanity asset ID, Pexels page, image URL or file'), {alt: required(opts['--alt'],'--alt'), credit: opts['--credit'], dryRun: flags.has('--dry-run')}); },
   async search(args) { const q=required(args[0],'query'); return {documents:await client().query('*[_type in ["blog","breed","page","organisation"] && (title match $query || name match $query || description match $query || slug.current match $query)]{_id,_type,title,name,description,slug} | order(_type asc)',{query:`*${q}*`})}; },
   async get(args,flags) { const doc=await findDocument(client(),required(args[0],'slug or ID')); return flags.has('--markdown') ? {document:doc,markdown:toMarkdown(doc.richText)} : {document:doc}; },
-  async validate(args) { const result=await validateFile(required(args[0],'file')); if (!result.valid) throw new ResultError('Validation failed',result); return result; },
-  async stage(args,flags) { return stage(required(args[0],'file'),flags.has('--dry-run')); },
+  async validate(args,_flags,opts) {
+    const file = required(args[0],'file');
+    const draft = readDraft(file);
+    const result = await validateFile(file,undefined,draft);
+    if (!result.valid) throw new ResultError('Validation failed',result);
+    const notices = offlineOverlap(file,overlapOptions(opts),draft);
+    if (!draft.data.sanity_id && !draft.data.target_slug) {
+      try { requireOverlapReceipt(draft.contentHash,opts['--receipt']); }
+      catch (error) {
+        if (!(error instanceof OverlapError)) throw error;
+        return new CommandOutput({...result,valid:false},notices,error);
+      }
+    }
+    return new CommandOutput(result,notices);
+  },
+  async overlap(args,flags,opts) {
+    if (args.length > 1) throw new Error('Invalid overlap arguments: expected at most one draft file');
+    const result = await overlap({...overlapOptions(opts),file:args[0],title:opts['--title'],query:opts['--query'],site:flags.has('--site')});
+    const error = result.notices.find(notice => notice.severity === 'error');
+    return new CommandOutput(result.data,result.notices,error);
+  },
+  async stage(args,flags,opts) { return stage(required(args[0],'file'),flags.has('--dry-run'),undefined,stageOptions(flags,opts)); },
   async diff(args) { return diff(required(args[0],'file')); },
   async preview() { throw new Error('The static production site does not support draft preview URLs'); },
-  async publish(args,flags,opts) { return publish(required(args[0],'slug'),flags.has('--dry-run'),opts['--file']); },
+  async publish(args,flags,opts) { return publish(required(args[0],'slug'),flags.has('--dry-run'),opts['--file'],undefined,stageOptions(flags,opts)); },
   async 'deploy-status'(_args,flags,opts) { const timeout=Number(opts['--timeout'] || '600'); if (!Number.isFinite(timeout) || timeout <= 0) throw new Error('Timeout must be a positive number of seconds'); return deployStatus(flags.has('--wait'),timeout); },
   async verify(args) { const result=await verify(required(args[0],'slug')); if (!result.valid) throw new ResultError('Live verification failed',result); return result; },
   async 'links verify'(args,_flags,opts) { const result=await linksVerify(required(args[0],'file or slug'),undefined,{evidence:opts['--evidence'],on:opts['--on'],days:opts['--days'] === undefined ? undefined : Number(opts['--days'])}); if (!result.valid) throw new ResultError('Some links failed or could not be verified',result); return result; },
 };
 const help = [
   ['help','List commands','[--json]','none'], ['search','Find documents','<query>','none'], ['get','Read a document','<slug|id> [--markdown]','none'],
-  ['validate','Validate a draft','<file>','none'], ['links verify','Verify links and stock','<file|slug> [--evidence file.json] [--on YYYY-MM-DD] [--days N]','none'],
+  ['validate','Validate a draft','<file> [--receipt dir] [--gsc file] [--plan file]','none'], ['links verify','Verify links and stock','<file|slug> [--evidence file.json] [--on YYYY-MM-DD] [--days N]','none'],
   ['images pick','Find image candidates','--query text [--tags tags]','none'], ['images use','Attach a licensed image','<file> <source> --alt text [--credit text] [--dry-run]','Sanity write and vault write'],
-  ['refresh','Create a refresh draft','<file> [--dry-run]','Sanity write and vault write'], ['stage','Create a new draft','<file> [--dry-run]','Sanity write'], ['diff','Compare a draft','<file>','none'],
-  ['preview','Report preview availability','','none'], ['publish','Publish and deploy','<slug> [--file file] [--dry-run]','Sanity write and deploy'],
+  ['refresh','Create a refresh draft','<file> [--dry-run]','Sanity write and vault write'], ['stage','Create a new draft','<file> [--dry-run] [--receipt dir] [--no-overlap-receipt --reason text]','Sanity draft + local receipt binding; none with --dry-run'], ['diff','Compare a draft','<file>','none'],
+  ['preview','Report preview availability','','none'], ['publish','Publish and deploy','<slug> [--file file] [--dry-run] [--receipt dir] [--no-overlap-receipt --reason text]','Sanity write and deploy'],
   ['deploy-status','Check deployment','[--wait] [--timeout seconds]','none'], ['verify','Verify live post','<slug>','none'],
   ['plan show','Read plan','','none'], ['plan add','Add a candidate','<title> [notes]','vault write'], ['plan bump','Replace a slot','<date> <title> <evidence>','vault write'],
-  ['plan score','Score candidates','[file] [window]','vault write'], ['plan generate','Generate a plan','','vault write'], ['audit','Audit site content','','vault write'],
-].map(([command,purpose,arguments_,sideEffects])=>({command,purpose,arguments:arguments_,sideEffects,errorCodes:['COMMAND_FAILED', ...(command === 'images use' ? ['IMAGE_UNSAFE'] : []), ...(command === 'stage' ? ['STAGE_REFRESH_SPEC'] : []), ...(command === 'validate' ? ['VALIDATION_FAILED'] : []), ...(command === 'links verify' ? ['LINKS_INVALID','EVIDENCE_INVALID'] : []), ...(command === 'refresh' ? ['REFRESH_FAILED'] : []), ...(command === 'plan bump' ? ['PLAN_BUMP_FAILED'] : []), ...(command === 'images use' ? ['IMAGE_USE_FAILED'] : []), 'INVALID_ARGUMENT']}));
+  ['plan score','Score candidates','[file] [window] [--gsc file] [--plan file]','vault write and Jev usage'], ['plan generate','Generate a plan','','vault write'], ['audit','Audit site content','','vault write'],
+  ['overlap','Check draft or topic intent, or rank site pairs','(<file> [--receipt dir] | --title text --query text) [--plan file] [--gsc file] | --site [--gsc file]','Jev usage for rival judgements; local receipt for drafts; none in site mode'],
+].map(([command,purpose,arguments_,sideEffects])=>{
+  const overlapCodes = command === 'overlap'
+    ? ['INTENT_OVERLAP','INTENT_OVERLAP_REVIEW','LINK_SUGGESTED','OVERLAP_GSC_REQUIRED','OVERLAP_GSC_UNAVAILABLE','OVERLAP_JEV_FAILED']
+    : ['validate','stage','publish'].includes(command) ? ['OVERLAP_RECEIPT_REQUIRED','INTENT_OVERLAP',...(command === 'validate' ? [] : ['OVERLAP_BYPASS_DENIED'])] : [];
+  const errorCodes = ['COMMAND_FAILED', 'INVALID_ARGUMENT', ...overlapCodes,
+    ...(command === 'images use' ? ['IMAGE_UNSAFE','IMAGE_USE_FAILED'] : []),
+    ...(command === 'stage' ? ['STAGE_REFRESH_SPEC'] : []),
+    ...(command === 'validate' ? ['VALIDATION_FAILED'] : []),
+    ...(command === 'links verify' ? ['LINKS_INVALID','EVIDENCE_INVALID'] : []),
+    ...(command === 'refresh' ? ['REFRESH_FAILED'] : []),
+    ...(command === 'plan bump' ? ['PLAN_BUMP_FAILED'] : [])];
+  const inputs: Record<string,string[]> = {
+    overlap:['draft or title/query','published Sanity pages','GSC audit cache','optional plan','receipt cache'],
+    validate:['draft','published link targets','overlap receipt','optional plan and GSC cache'],
+    stage:['draft','Sanity draft and published state','overlap receipt'],
+    publish:['Sanity draft and published state','stage or refresh receipt'],
+    'plan score':['candidate JSON','published Sanity pages','plan','GSC audit cache'],
+    audit:['site sitemap','published Sanity documents','Search Console page and query/page rows'],
+  };
+  const dataSchema = command === 'overlap'
+    ? '{candidate, judgements[], gsc, receipt, cached} or {pairs[], gscFile} in site mode'
+    : 'command-specific data';
+  return {
+    command,purpose,arguments:arguments_,sideEffects,inputs:inputs[command] ?? [],errorCodes,
+    outputSchema:{ok:'boolean',code:'string or null',data:dataSchema,warnings:'notice[]',next:'string[]',error:'legacy error object or null'},
+    fixes:Object.fromEntries([...overlapCodes,...(command === 'validate' ? ['POSSIBLE_OVERLAP'] : [])]
+      .map(code => [code,overlapFixes[code as keyof typeof overlapFixes]])),
+  };
+});
 class ResultError extends Error { constructor(message:string,public data:unknown) { super(message); } }
-const valueOptions = new Set(['--file','--timeout','--query','--tags','--alt','--credit','--evidence','--on','--days']);
-const booleanFlags = new Set(['--json','--dry-run','--markdown','--wait']);
+const valueOptions = new Set(['--file','--timeout','--query','--tags','--alt','--credit','--evidence','--on','--days','--title','--gsc','--plan','--receipt','--reason']);
+const booleanFlags = new Set(['--json','--dry-run','--markdown','--wait','--site','--no-overlap-receipt']);
 function parseArgs(argv: string[]) {
   const flags = new Set<string>();
   const options: Record<string,string> = {};
@@ -70,11 +129,27 @@ async function main() {
     const {document,markdown} = data as {document:Record<string,unknown>;markdown:string};
     const fields=Object.fromEntries(Object.entries(document).filter(([key]) => !key.startsWith('_') && key !== 'richText'));
     console.log(matter.stringify(markdown, {...fields, type:document._type, sanity_id:document._id, slug:(document.slug as {current:string})?.current}));
-  } else console.log(JSON.stringify({ok:true,command:name,data,error:null},null,flags.has('--json')?0:2));
+  } else if (data instanceof CommandOutput) {
+    const review = name === 'overlap' && data.notices.find(notice => notice.code === 'INTENT_OVERLAP_REVIEW');
+    const error = data.failure || (review || undefined);
+    const notices = data.notices.filter(notice => notice.severity !== 'error');
+    const next = [...new Set([...(error ? [error.next] : []), ...data.notices.map(notice => notice.next)])];
+    const status = notices.find(notice => notice.code === 'OVERLAP_GSC_UNAVAILABLE') ?? notices.find(notice => notice.code === 'LINK_SUGGESTED');
+    const code = error?.code ?? (name === 'overlap' ? status?.code ?? null : null);
+    print({ok:!error,command:name,code,data:data.data,warnings:notices,next,
+      error:error ? {code:error.code,message:error.message,next:error.next} : null}, flags);
+    if (error) process.exitCode = data.failure ? 1 : 2;
+  } else print({ok:true,command:name,code:null,data,warnings:[],next:[],error:null}, flags);
 }
+
+function print(result: unknown, flags: Set<string>) {
+  console.log(JSON.stringify(result,null,flags.has('--json') ? 0 : 2));
+}
+
 main().catch((e:Error & {code?:string;next?:string}) => {
   const name = args.name === 'plan' && args.positional[0] ? `plan ${args.positional[0]}` : args.name || null;
-  const code=(e.code === 'IMAGE_UNSAFE' || e.code === 'STAGE_REFRESH_SPEC' ? e.code : undefined) || (e instanceof ResultError && name === 'validate' ? 'VALIDATION_FAILED' : e instanceof ResultError && name === 'links verify' ? 'LINKS_INVALID' : /^(Missing |Unknown option|Unknown command)/.test(e.message) ? 'INVALID_ARGUMENT' : name === 'refresh' ? 'REFRESH_FAILED' : name === 'plan bump' ? 'PLAN_BUMP_FAILED' : name === 'images use' ? 'IMAGE_USE_FAILED' : e instanceof EvidenceError ? 'EVIDENCE_INVALID' : 'COMMAND_FAILED');
+  const code=(e instanceof OverlapError || e.code === 'IMAGE_UNSAFE' || e.code === 'STAGE_REFRESH_SPEC' ? e.code : undefined) || (e instanceof ResultError && name === 'validate' ? 'VALIDATION_FAILED' : e instanceof ResultError && name === 'links verify' ? 'LINKS_INVALID' : /^(Missing |Unknown option|Unknown command|Invalid overlap arguments)/.test(e.message) ? 'INVALID_ARGUMENT' : name === 'refresh' ? 'REFRESH_FAILED' : name === 'plan bump' ? 'PLAN_BUMP_FAILED' : name === 'images use' ? 'IMAGE_USE_FAILED' : e instanceof EvidenceError ? 'EVIDENCE_INVALID' : 'COMMAND_FAILED');
   const next=e.next || (code === 'VALIDATION_FAILED' ? 'Fix the reported validation errors and retry.' : code === 'LINKS_INVALID' ? 'Fix failed links or supply current supporting evidence.' : code === 'INVALID_ARGUMENT' ? 'Run help --json and correct the arguments.' : code === 'REFRESH_FAILED' ? 'Correct the refresh spec or inspect Sanity state before retrying.' : code === 'PLAN_BUMP_FAILED' ? 'Correct the slot or supply sufficient event evidence.' : code === 'IMAGE_USE_FAILED' ? 'Check the image source and inspect Sanity state before retrying.' : code === 'EVIDENCE_INVALID' ? 'Check the evidence file, date and freshness options.' : 'Inspect the error and correct the input or environment.');
-  console.log(JSON.stringify({ok:false,command:name,data:e instanceof ResultError?e.data:null,error:{code,message:e.message,next}})); process.exitCode=1;
+  print({ok:false,command:name,code,data:e instanceof ResultError?e.data:null,warnings:[],next:[next],error:{code,message:e.message,next}}, args.flags);
+  process.exitCode=1;
 });

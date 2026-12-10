@@ -9,6 +9,8 @@ seoDescription: Compare example trackers and see which features would matter for
 
 This comparison contains affiliate links.
 
+## Sample devices
+
 | Device | Feature |
 | --- | --- |
 | Example | Beeps |
