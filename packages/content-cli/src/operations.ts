@@ -5,8 +5,11 @@ import { deployStatus, dispatchPublish } from './deploy.js';
 export { deployStatus } from './deploy.js';
 import { marked } from 'marked';
 import { client, findDocument, type Doc, type Sanity } from './sanity.js';
-import { OverlapError } from './overlap/decisions.js';
+import { OverlapError, type Notice } from './overlap/decisions.js';
 import { recordStagedOverlap, requireOverlapReceipt, requireStagedOverlap } from './overlap/receipt.js';
+import { pathFor } from './overlap/retrieval.js';
+import { measurementFixes } from './measurement/errors.js';
+import { registerOutcome } from './measurement/outcomes.js';
 import { makeDocument, readDraft, toMarkdown, validate } from './content.js';
 
 export function publishMutations(draft: Doc, published?: Doc, receipt?: Receipt): Doc[] {
@@ -74,6 +77,18 @@ export async function publish(slug:string, dry:boolean, file?:string, api?:Sanit
   if (dry) return {dryRun:true, draftStatus, mutations,...evidence};
   if (receipt) console.error(`Refresh draft: ${draftStatus}`);
   const result = await api.mutate(mutations);
+  let outcomeWarning: Notice | undefined;
+  try {
+    const path = pathFor(draft.slug?.current, draft._type);
+    if (!path) throw new Error('Missing published path');
+    await registerOutcome(path, new Date(), published ? 'refresh' : 'publish');
+  } catch {
+    outcomeWarning = {
+      code:'OUTCOMES_REGISTRATION_FAILED', severity:'warning', next:measurementFixes.OUTCOMES_REGISTRATION_FAILED,
+      message:'Sanity published successfully, but the publication could not be saved to the outcomes ledger.',
+    };
+    console.warn(`${outcomeWarning.code}: ${outcomeWarning.message}`);
+  }
   if (receipt) {
     try { unlinkSync(receiptPath(receipt.slug)); }
     catch (error) { throw new Error(`Sanity publish succeeded, but receipt removal failed; inspect the published document before retrying: ${(error as Error).message}`); }
@@ -83,7 +98,7 @@ export async function publish(slug:string, dry:boolean, file?:string, api?:Sanit
     const deploy = await deployStatus(true, 600, publishId);
     const verification = await verify(slug, api);
     if (!verification.valid) throw new Error(`Live verification failed: ${JSON.stringify(verification)}`);
-    return {dryRun:false,result,draftStatus,deploy,verification,...evidence};
+    return {dryRun:false,result,draftStatus,deploy,verification,outcomeWarning,...evidence};
   } catch (error) { throw new Error(`Sanity publish succeeded, but deploy or verification failed: ${(error as Error).message}`); }
 }
 export async function verify(slug:string, api:Sanity = client()) {

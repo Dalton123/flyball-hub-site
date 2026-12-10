@@ -2,11 +2,13 @@ import { readFileSync } from 'node:fs';
 import { normal } from '../overlap/gsc.js';
 import { MeasurementError } from './errors.js';
 
-type PlanSlot = {
+type PlanFields = {
   id?: string;
   candidate_id?: string;
   date?: string;
   status?: string;
+  type?: string;
+  title?: string;
   published_at?: string;
   slug?: string;
   target_slug?: string;
@@ -14,17 +16,19 @@ type PlanSlot = {
   url?: string;
 };
 
+type PlanSlot = PlanFields & {candidate?: PlanFields};
+
 function isRecord(value: unknown): value is Record<string, unknown> {
   return Boolean(value && typeof value === 'object' && !Array.isArray(value));
 }
 
-const slotFields = ['id', 'candidate_id', 'date', 'status', 'published_at', 'slug', 'target_slug', 'target_url', 'url'] as const;
+const slotFields = ['id', 'candidate_id', 'date', 'status', 'type', 'title', 'published_at', 'slug', 'target_slug', 'target_url', 'url'] as const;
 
-function readSlots(value: unknown): PlanSlot[] {
+function readSlots(value: unknown): PlanFields[] {
   if (!Array.isArray(value)) throw new Error('Expected slots');
   return value.map(slot => {
     if (!isRecord(slot)) throw new Error('Expected a slot object');
-    const parsed: PlanSlot = {};
+    const parsed: PlanFields = {};
     for (const field of slotFields) {
       const entry = slot[field];
       if (entry == null) continue;
@@ -42,22 +46,24 @@ export function readMeasurementPlan(file: string, optional = false) {
     const slots = Array.isArray(value.weeks)
       ? value.weeks.flatMap(week => readSlots(isRecord(week) && week.slots))
       : readSlots(value.slots);
-    const candidates = new Map(readSlots(value.candidates ?? []).map(candidate => [candidate.id, candidate]));
-    return slots.map(slot => {
-      const candidate = candidates.get(slot.candidate_id ?? slot.id);
-      return {
-        ...slot, slug:slot.slug ?? candidate?.slug,
-        target_slug:slot.target_slug ?? candidate?.target_slug,
-        target_url:slot.target_url ?? candidate?.target_url,
-      };
-    });
+    const candidates = new Map(readSlots(value.candidates ?? []).flatMap(candidate =>
+      candidate.id ? [[candidate.id, candidate] as const] : []));
+    return slots.map(slot => ({...slot, candidate:candidates.get(slot.candidate_id ?? slot.id ?? '')}));
   } catch (error) {
     if (optional && (error as NodeJS.ErrnoException).code === 'ENOENT') return [];
     throw new MeasurementError('MEASUREMENT_PLAN_INVALID', 'The measurement plan could not be read.');
   }
 }
 
-export function matchesPlanTarget(target: string | undefined, path: string) {
+export const planSlotLabel = (slot: PlanSlot) =>
+  slot.id ?? slot.candidate_id ?? slot.target_slug ?? slot.title ?? slot.date ?? 'Unidentified plan slot';
+
+export function matchesPlanSlot(slot: PlanSlot, path: string) {
+  return [slot, slot.candidate].some(source =>
+    [source?.url, source?.target_url, source?.target_slug, source?.slug].some(target => matchesPlanTarget(target, path)));
+}
+
+function matchesPlanTarget(target: string | undefined, path: string) {
   if (!target) return false;
   if (!target.includes('/')) return path.split('/').at(-1) === target;
   try {

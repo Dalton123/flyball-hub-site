@@ -54,7 +54,7 @@ export function queryPageRows(raw: unknown[]) {
   }).filter(row => row.impressions > 0);
 }
 
-type SearchRequest = DateRange & {dimensions: ['page'] | ['query'] | ['query', 'page']; paths?: string[]};
+type SearchRequest = DateRange & {dimensions: ['date'] | ['page'] | ['query'] | ['query', 'page']; paths?: string[]};
 export type SearchReader = (requests: SearchRequest[]) => SearchRow[][];
 
 // Use the helper's existing credentials without opening an OAuth flow or writing its token file.
@@ -116,11 +116,15 @@ function validSearchRows(value: unknown, dimensions: number): value is SearchRow
     && [row.clicks, row.impressions, row.position].every(metric => Number.isFinite(metric) && metric >= 0));
 }
 
+export function pageFilterPattern(paths: string[]) {
+  const alternatives = paths.map(path => path === '/' ? '/' : escapeRegex(path) + '/?').join('|');
+  return `^https?://(?:www\\.)?flyballhub\\.com(?:${alternatives})(?:\\?.*)?$`;
+}
+
 export const readSearchRows: SearchReader = requests => {
   const queries = requests.map(request => ({
     ...request,
-    pageRegex:request.paths && `^https?://(?:www\\.)?flyballhub\\.com(?:${request.paths.map(path =>
-      path === '/' ? '/' : escapeRegex(path) + '/?').join('|')})(?:\\?.*)?$`,
+    pageRegex:request.paths?.length ? pageFilterPattern(request.paths) : undefined,
   }));
   try {
     const python = join(gscDir(), 'venv/bin/python');

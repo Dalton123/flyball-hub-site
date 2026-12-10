@@ -28,7 +28,7 @@ function measurementArgs(args: string[], flags: Set<string>, options: Record<str
   }
 }
 
-const outcomeOptions = (opts: Record<string,string>) => ({dir:opts['--dir'], plan:opts['--plan']});
+const outcomeOptions = (opts: Record<string,string>) => ({dir:opts['--dir'], plan:opts['--plan'], backfill:opts['--backfill']});
 
 const outcomeErrors = ['MEASUREMENT_SANITY_UNAVAILABLE', 'MEASUREMENT_PLAN_INVALID', 'OUTCOMES_LEDGER_INVALID'] as const;
 const measurementErrors: Record<string, (keyof typeof measurementFixes)[]> = {
@@ -39,8 +39,9 @@ const measurementErrors: Record<string, (keyof typeof measurementFixes)[]> = {
   'outcomes report':['OUTCOMES_LEDGER_INVALID', 'OUTCOMES_LEDGER_MISSING'],
 };
 const measurementWarnings: Record<string, (keyof typeof measurementFixes)[]> = {
-  outcomes:['OUTCOMES_REFRESH_UNMATCHED'],
-  'outcomes collect':['GA4_UNAVAILABLE', 'OUTCOMES_REFRESH_UNMATCHED'],
+  publish:['OUTCOMES_REGISTRATION_FAILED'],
+  outcomes:['OUTCOMES_REFRESH_UNMATCHED', 'OUTCOMES_PATH_NOT_LIVE'],
+  'outcomes collect':['GA4_UNAVAILABLE', 'OUTCOMES_REFRESH_UNMATCHED', 'OUTCOMES_PATH_NOT_LIVE', 'OUTCOMES_GSC_NOT_FINAL'],
 };
 export const commands: Record<string,Handler> = {
   ...planningCommands,
@@ -49,13 +50,13 @@ export const commands: Record<string,Handler> = {
     return demand({plan:opts['--plan']});
   },
   async outcomes(args, flags, opts) {
-    measurementArgs(args, flags, opts, ['--due', '--dir', '--plan']);
+    measurementArgs(args, flags, opts, ['--due', '--dir', '--plan', '--backfill']);
     if (!flags.has('--due')) throw new Error('Missing --due');
     const {data, notices} = await outcomes({action:'due', ...outcomeOptions(opts)});
     return new CommandOutput(data, notices);
   },
   async 'outcomes collect'(args, flags, opts) {
-    measurementArgs(args, flags, opts, ['--dir', '--plan']);
+    measurementArgs(args, flags, opts, ['--dir', '--plan', '--backfill']);
     const {data, notices} = await outcomes({action:'collect', ...outcomeOptions(opts)});
     return new CommandOutput(data, notices);
   },
@@ -93,7 +94,12 @@ export const commands: Record<string,Handler> = {
   async stage(args,flags,opts) { return stage(required(args[0],'file'),flags.has('--dry-run'),undefined,stageOptions(flags,opts)); },
   async diff(args) { return diff(required(args[0],'file')); },
   async preview() { throw new Error('The static production site does not support draft preview URLs'); },
-  async publish(args,flags,opts) { return publish(required(args[0],'slug'),flags.has('--dry-run'),opts['--file'],undefined,stageOptions(flags,opts)); },
+  async publish(args,flags,opts) {
+    const result = await publish(required(args[0],'slug'),flags.has('--dry-run'),opts['--file'],undefined,stageOptions(flags,opts));
+    if (!('outcomeWarning' in result)) return result;
+    const {outcomeWarning, ...data} = result;
+    return new CommandOutput(data, outcomeWarning ? [outcomeWarning] : []);
+  },
   async 'deploy-status'(_args,flags,opts) { const timeout=Number(opts['--timeout'] || '600'); if (!Number.isFinite(timeout) || timeout <= 0) throw new Error('Timeout must be a positive number of seconds'); return deployStatus(flags.has('--wait'),timeout); },
   async verify(args) { const result=await verify(required(args[0],'slug')); if (!result.valid) throw new ResultError('Live verification failed',result); return result; },
   async 'links verify'(args,_flags,opts) { const result=await linksVerify(required(args[0],'file or slug'),undefined,{evidence:opts['--evidence'],on:opts['--on'],days:opts['--days'] === undefined ? undefined : Number(opts['--days'])}); if (!result.valid) throw new ResultError('Some links failed or could not be verified',result); return result; },
@@ -103,13 +109,13 @@ const help = [
   ['validate','Validate a draft','<file> [--receipt dir] [--gsc file] [--plan file]','none'], ['links verify','Verify links and stock','<file|slug> [--evidence file.json] [--on YYYY-MM-DD] [--days N]','none'],
   ['images pick','Find image candidates','--query text [--tags tags]','none'], ['images use','Attach a licensed image','<file> <source> --alt text [--credit text] [--dry-run]','Sanity write and vault write'],
   ['refresh','Create a refresh draft','<file> [--dry-run]','Sanity write and vault write'], ['stage','Create a new draft','<file> [--dry-run] [--receipt dir] [--no-overlap-receipt --reason text]','Sanity draft + local receipt binding; none with --dry-run'], ['diff','Compare a draft','<file>','none'],
-  ['preview','Report preview availability','','none'], ['publish','Publish and deploy','<slug> [--file file] [--dry-run] [--receipt dir] [--no-overlap-receipt --reason text]','Sanity write and deploy'],
+  ['preview','Report preview availability','','none'], ['publish','Publish and deploy','<slug> [--file file] [--dry-run] [--receipt dir] [--no-overlap-receipt --reason text]','Sanity write, local outcomes ledger write and deploy'],
   ['deploy-status','Check deployment','[--wait] [--timeout seconds]','none'], ['verify','Verify live post','<slug>','none'],
   ['plan show','Read plan','','none'], ['plan add','Add a candidate','<title> [notes]','vault write'], ['plan bump','Replace a slot','<date> <title> <evidence>','vault write'],
   ['plan score','Score candidates','[file] [window] [--gsc file] [--plan file]','vault write and Jev usage'], ['plan generate','Generate a plan','','vault write'], ['audit','Audit site content','','vault write'],
-  ['outcomes','List closed measurement windows awaiting collection','--due [--dir dir] [--plan file]','none'],
-  ['outcomes collect','Collect final Search Console metrics and optional GA4 counts','[--dir dir] [--plan file]','local outcomes ledger write'],
-  ['outcomes report','Show measurement windows collected since a date','--since YYYY-MM-DD [--dir dir]','none'],
+  ['outcomes','List closed measurement windows awaiting collection','--due [--dir dir] [--plan file] [--backfill YYYY-MM-DD]','none'],
+  ['outcomes collect','Collect final Search Console metrics and optional GA4 counts','[--dir dir] [--plan file] [--backfill YYYY-MM-DD]','local outcomes ledger write'],
+  ['outcomes report','Show measurement windows collected after a date (exclusive)','--since YYYY-MM-DD [--dir dir]','none'],
   ['demand','Rank Search Console demand and refresh opportunities','[--plan file]','none'],
   ['overlap','Check draft or topic intent, or rank site pairs','(<file> [--receipt dir] | --title text --query text) [--plan file] [--gsc file] | --site [--gsc file]','Jev usage for rival judgements; local receipt for drafts; none in site mode'],
 ].map(([command,purpose,arguments_,sideEffects])=>{
@@ -132,15 +138,15 @@ const help = [
     'plan score':['candidate JSON','published Sanity pages','plan','GSC audit cache'],
     demand:['final Search Console page, query and query/page rows','published Sanity pages','site sitemap','optional plan'],
     outcomes:['published Sanity documents','outcomes ledger','plan'],
-    'outcomes collect':['published Sanity documents','final Search Console page rows','outcomes ledger','plan','optional GA4'],
-    'outcomes report':['outcomes ledger','inclusive collection date'],
+    'outcomes collect':['published Sanity documents','final Search Console date and page rows','outcomes ledger','plan','optional GA4'],
+    'outcomes report':['outcomes ledger','exclusive collection date'],
     audit:['site sitemap','published Sanity documents','Search Console page and query/page rows'],
   };
   const schemas: Record<string,string> = {
     overlap:'{candidate, judgements[], gsc, receipt, cached} or {pairs[], gscFile} in site mode',
-    demand:'{periods, rowCounts, method, nearPageOne[], decaying[], refreshCandidates[], competingPages[], unknownDemand[]}',
-    outcomes:'{ledger, finalDay, registered, due[], unmatchedRefreshes[], collected[]}',
-    'outcomes report':'{ledger, since, winners[], losers[], unchanged[], newPublications[], incompleteRefreshes[], markdown}',
+    demand:'{periods, rowCounts, method, nearPageOne[], decaying[], refreshCandidates[], competingPages[], unmatchedPlanSlots[], unknownDemand[], unknownDemandCount}',
+    outcomes:'{ledger, startedOn, finalDay, registered, due[], unmatchedRefreshes[], collected[]}',
+    'outcomes report':'{ledger, since, winners[], losers[], unchanged[], newPublications[], incompleteRefreshes[], overlapped[], pathNotLive[], markdown}',
   };
   const dataSchema = schemas[command === 'outcomes collect' ? 'outcomes' : command] ?? 'command-specific data';
   return {
@@ -151,7 +157,7 @@ const help = [
   };
 });
 class ResultError extends Error { constructor(message:string,public data:unknown) { super(message); } }
-const valueOptions = new Set(['--file','--timeout','--query','--tags','--alt','--credit','--evidence','--on','--days','--title','--gsc','--plan','--receipt','--reason','--dir','--since']);
+const valueOptions = new Set(['--file','--timeout','--query','--tags','--alt','--credit','--evidence','--on','--days','--title','--gsc','--plan','--receipt','--reason','--dir','--since','--backfill']);
 const booleanFlags = new Set(['--json','--dry-run','--markdown','--wait','--site','--no-overlap-receipt','--due']);
 function parseArgs(argv: string[]) {
   const flags = new Set<string>();

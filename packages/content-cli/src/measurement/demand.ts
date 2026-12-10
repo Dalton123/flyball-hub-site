@@ -4,7 +4,7 @@ import type { Sanity } from '../sanity.js';
 import { demandThresholds as limits, estimatedCtr } from './constants.js';
 import { gscLagDays, rangeEnding, searchDate, shiftDate } from './dates.js';
 import { MeasurementError } from './errors.js';
-import { matchesPlanTarget, readMeasurementPlan } from './plan.js';
+import { matchesPlanSlot, planSlotLabel, readMeasurementPlan } from './plan.js';
 
 type Dependencies = {
   readGsc?: SearchReader;
@@ -39,14 +39,25 @@ export async function demand(options: {plan?: string} = {}, deps: Dependencies =
   ]);
   const current = aggregatePageRows(recentPages);
   const prior = aggregatePageRows(previousPages);
-  const paths = new Set(urls.map(normal));
+  const paths = [...new Set(urls.map(normal))];
   const byPath = new Map(pages.map(page => [page.path, page]));
-  const refreshCandidates = [...paths].flatMap(path => {
+  const slotsByPath = new Map<string, typeof slots>();
+  const unmatchedPlanSlots = slots.flatMap(slot => {
+    const matches = paths.filter(path => matchesPlanSlot(slot, path));
+    for (const path of matches) {
+      const planned = slotsByPath.get(path) ?? [];
+      planned.push(slot);
+      slotsByPath.set(path, planned);
+    }
+    return matches.length ? [] : [planSlotLabel(slot)];
+  });
+  const refreshCandidates = paths.flatMap(path => {
     const page = current.get(path) ?? zeroPage;
     const prev = prior.get(path) ?? zeroPage;
     const nearPageOne = page.impressions >= limits.nearMinImpressions &&
       page.position >= limits.nearFirstPosition && page.position <= limits.nearLastPosition;
-    const declineFraction = prev.clicks ? (prev.clicks - page.clicks) / prev.clicks : null;
+    const lostClicks = prev.clicks - page.clicks;
+    const declineFraction = prev.clicks ? lostClicks / prev.clicks : null;
     const decaying = prev.clicks >= limits.decayMinPreviousClicks && declineFraction !== null && declineFraction >= limits.decayMinFraction;
     if (!nearPageOne && !decaying) return [];
     const ctr = page.impressions ? page.clicks / page.impressions : null;
@@ -54,16 +65,15 @@ export async function demand(options: {plan?: string} = {}, deps: Dependencies =
       ? Math.max(limits.bestTargetPosition, Math.floor(page.position - limits.maxPositionGain)) : null;
     const recoverableClicksEstimate = targetPosition === null || ctr === null ? 0 :
       Math.round(page.impressions * Math.max(0, estimatedCtr(targetPosition) - ctr));
-    const planSlots = slots.filter(slot =>
-      matchesPlanTarget(slot.target_url ?? slot.target_slug ?? slot.url ?? slot.slug, path))
+    const planSlots = (slotsByPath.get(path) ?? [])
       .map(slot => ({id:slot.id ?? slot.candidate_id, date:slot.date, status:slot.status}));
     return [{
       path, title:byPath.get(path)?.title ?? path, nearPageOne, decaying, ctr,
       recent:{...page, position:page.impressions ? page.position : null},
       previous:{...prev, position:prev.impressions ? prev.position : null},
-      declineFraction, targetPosition, recoverableClicksEstimate, alreadyPlanned:planSlots.length > 0, planSlots,
+      declineFraction, lostClicks, targetPosition, recoverableClicksEstimate, alreadyPlanned:planSlots.length > 0, planSlots,
     }];
-  }).sort((a,b) => b.recoverableClicksEstimate - a.recoverableClicksEstimate ||
+  }).sort((a,b) => Math.max(b.lostClicks, b.recoverableClicksEstimate) - Math.max(a.lostClicks, a.recoverableClicksEstimate) ||
     Number(b.nearPageOne) - Number(a.nearPageOne) || b.recent.impressions - a.recent.impressions || a.path.localeCompare(b.path));
 
   const evidence = queryPageRows(queryPages);
@@ -74,30 +84,36 @@ export async function demand(options: {plan?: string} = {}, deps: Dependencies =
     seen.set(row.path, (seen.get(row.path) ?? 0) + row.impressions);
     queryToPages.set(row.query, seen);
   }
-  const matchable = [...paths].flatMap(path => {
+  const matchable = paths.flatMap(path => {
     const page = byPath.get(path);
     return [page?.title, page?.seoTitle, ...page?.h2s ?? [], path.split('/').at(-1)?.replaceAll('-', ' ')]
       .filter((value): value is string => Boolean(value));
   });
-  const unknownDemand = queryTotals.flatMap(row => {
+  const unknown = queryTotals.flatMap(row => {
     const query = normalQuery(row.keys[0]);
     if (!row.impressions || matchable.some(title => queryMatch(title, query))) return [];
-    const observedPages = [...queryToPages.get(query) ?? []].map(([path, impressions]) => ({path, impressions}))
-      .sort((a,b) => b.impressions - a.impressions || a.path.localeCompare(b.path));
-    return [{query, impressions:row.impressions, position:row.position, observedPages, status:'unknown_match' as const}];
+    return [{query, impressions:row.impressions, position:row.position}];
   }).sort((a,b) => b.impressions - a.impressions || a.query.localeCompare(b.query));
+  const unknownDemand = unknown.filter(row => row.impressions >= limits.unknownMinImpressions)
+    .slice(0, limits.unknownLimit).map(row => {
+      const observedPages = [...queryToPages.get(row.query) ?? []].map(([path, impressions]) => ({path, impressions}))
+        .sort((a,b) => b.impressions - a.impressions || a.path.localeCompare(b.path));
+      return {...row, observedPages, status:'unknown_match' as const};
+    });
 
   return {
     periods:{recent, previous, queries},
     rowCounts:{recentPages:recentPages.length, previousPages:previousPages.length, queryPages:queryPages.length, queryTotals:queryTotals.length},
     method:{
       recoverableClicksEstimate:'Estimated incremental clicks per 28 days from current impressions and the gap between observed CTR and the reference CTR at the target position.',
+      rank:'Candidates are ordered by the greater of clicks lost or estimated recoverable clicks.',
       unknownDemand:'Editorial review needed. No close match in the live page titles, slugs or headings.',
       decay:'A fall between adjacent periods can be seasonal. Check the relevant season before scheduling a refresh.',
       thresholds:limits,
     },
     nearPageOne:refreshCandidates.filter(page => page.nearPageOne),
     decaying:refreshCandidates.filter(page => page.decaying),
-    refreshCandidates, competingPages, unknownDemand,
+    refreshCandidates, competingPages, unmatchedPlanSlots,
+    unknownDemand, unknownDemandCount:unknown.length,
   };
 }
