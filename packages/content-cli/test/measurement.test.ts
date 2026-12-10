@@ -1,11 +1,13 @@
 import assert from 'node:assert/strict';
 import { spawnSync } from 'node:child_process';
-import { existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
-import { tmpdir } from 'node:os';
+import fs, { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { syncBuiltinESMExports } from 'node:module';
+import { hostname, tmpdir } from 'node:os';
 import { join } from 'node:path';
 import test, {type TestContext} from 'node:test';
 import { outcomes, outcomesReport } from '../src/measurement/outcomes.js';
-import { readLedger, withLedgerLock } from '../src/measurement/ledger.js';
+import { readLedger, withLedgerLock, type Ledger } from '../src/measurement/ledger.js';
+import { MeasurementError } from '../src/measurement/errors.js';
 import { pageFilterPattern, type SearchReader } from '../src/overlap/gsc.js';
 import { demand } from '../src/measurement/demand.js';
 import { overlap } from '../src/overlap/command.js';
@@ -123,6 +125,53 @@ test('a published refresh compares equal-length pre and post periods and attribu
   assert.deepEqual(report.losers[0].before?.ga4, {app_cta_click:1, affiliate_click:3});
   assert.match(report.markdown, /App CTA \(landing sessions\)/);
   assert.match(report.markdown, /\| 4 \| 9 \| -5 \|/);
+});
+
+test('published refreshes can resolve relative draft slugs and Sanity IDs', async t => {
+  const dir = workspace(t);
+  const previousContentDir = process.env.FLYBALL_CONTENT_DIR;
+  process.env.FLYBALL_CONTENT_DIR = dir;
+  t.after(() => {
+    if (previousContentDir === undefined) delete process.env.FLYBALL_CONTENT_DIR;
+    else process.env.FLYBALL_CONTENT_DIR = previousContentDir;
+  });
+  mkdirSync(join(dir, 'drafts'));
+  mkdirSync(join(dir, 'pipeline'));
+  writeFileSync(join(dir, 'drafts', 'slug.md'), '---\nslug: example-guide\n---\n');
+  writeFileSync(join(dir, 'drafts', 'id.md'), '---\ntarget_slug: previous-guide\nsanity_id: other-id\n---\n');
+  const plan = join(dir, 'pipeline', 'plan.json');
+  writeFileSync(plan, JSON.stringify({weeks:[{slots:[
+    {status:'published', type:'refresh', date:'2026-11-01', draft:'drafts/slug.md'},
+    {status:'published', type:'refresh', date:'2026-11-01', draft:'drafts/id.md'},
+    {status:'published', type:'refresh', date:'2026-11-01', draft:'drafts/missing.md', title:'Missing draft'},
+  ]}]}));
+  const page = {...guide, publishedAt:undefined, _updatedAt:'2026-11-01T14:00:00Z'};
+  const result = await outcomes({action:'due', dir, plan, backfill}, {
+    api:publishedDocs(page, {...page, _id:'other-id', slug:'other-guide'}),
+    now:new Date('2026-11-11T14:00:00Z'),
+  });
+  assert.deepEqual(result.data.due.map(window => window.path), [examplePath, '/blog/other-guide']);
+  assert.deepEqual(result.data.unmatchedRefreshes, ['Missing draft']);
+  assert.deepEqual(result.notices.map(notice => notice.code), ['OUTCOMES_REFRESH_UNMATCHED']);
+});
+
+test('a refresh registered for the slot date suppresses a warning when the draft is missing', async t => {
+  const dir = workspace(t);
+  const plan = join(dir, 'plan.json');
+  writeFileSync(plan, JSON.stringify({slots:[
+    {status:'published', type:'refresh', date:'2026-11-01', draft:'drafts/missing.md'},
+    {status:'published', type:'refresh', date:'2026-11-02', title:'Unregistered refresh'},
+  ]}));
+  writeFileSync(join(dir, 'ledger.json'), JSON.stringify({
+    version:1, startedOn:'2026-11-01', collected:[],
+    publications:[{id:'registered-refresh', path:examplePath, date:'2026-11-01', type:'refresh'}],
+  }));
+  const result = await outcomes({action:'due', dir, plan}, {
+    api:publishedDocs({...guide, publishedAt:undefined, _updatedAt:'2026-11-10T14:00:00Z'}),
+    now:new Date('2026-11-11T14:00:00Z'),
+  });
+  assert.deepEqual(result.data.unmatchedRefreshes, ['Unregistered refresh']);
+  assert.equal(result.data.registered, 1);
 });
 
 test('demand ranks a position-12 opportunity above a position-40 decline and marks the planned refresh', async t => {
@@ -265,6 +314,31 @@ test('collection leaves page metrics pending when the Search Console probe has n
   assert.deepEqual(result.notices.map(notice => notice.code), ['OUTCOMES_GSC_NOT_FINAL']);
 });
 
+test('a failed final-date probe leaves the ledger untouched and skips page metrics and GA4', async t => {
+  const dir = workspace(t);
+  const ledger = join(dir, 'ledger.json');
+  const original = JSON.stringify({version:1, startedOn:backfill, publications:[], collected:[]});
+  writeFileSync(ledger, original);
+  const probeError = new MeasurementError('GSC_UNAVAILABLE', 'Synthetic probe failure');
+  const calls: Parameters<SearchReader>[0][] = [];
+  let ga4Calls = 0;
+  await assert.rejects(outcomes({action:'collect', dir, plan:join(dir, 'plan.json')}, {
+    api:publishedDocs(guide), now:new Date('2026-11-11T14:00:00Z'),
+    readGsc:requests => {
+      calls.push(requests);
+      if (requests[0]?.dimensions[0] === 'date') throw probeError;
+      return requests.map(() => []);
+    },
+    ga4:ranges => {
+      ga4Calls++;
+      return ranges.map(() => new Map());
+    },
+  }), error => error === probeError);
+  assert.deepEqual(calls, [[{start:'2026-11-05', end:'2026-11-11', dimensions:['date']}]]);
+  assert.equal(ga4Calls, 0);
+  assert.equal(readFileSync(ledger, 'utf8'), original);
+});
+
 test('collection starts prospectively and an explicit backfill leaves the start date intact', async t => {
   const dir = workspace(t);
   const plan = join(dir, 'plan.json');
@@ -375,6 +449,7 @@ test('the ledger records lock ownership, refuses an active owner and recovers de
   await withLedgerLock(dir, async () => {
     const lock = JSON.parse(readFileSync(file, 'utf8'));
     assert.equal(lock.pid, process.pid);
+    assert.equal(lock.hostname, hostname());
     assert.ok(Number.isFinite(Date.parse(lock.startedAt)));
     await assert.rejects(withLedgerLock(dir, async () => assert.fail('Unexpected lock takeover')), {code:'OUTCOMES_BUSY'});
   });
@@ -386,11 +461,84 @@ test('the ledger records lock ownership, refuses an active owner and recovers de
     [exited.pid, new Date()],
     [process.pid, new Date(Date.now() - 2 * 60 * 60 * 1000 - 1000)],
   ] as const) {
-    writeFileSync(file, JSON.stringify({pid, startedAt}));
+    writeFileSync(file, JSON.stringify({pid, startedAt, hostname:hostname()}));
     const result = await withLedgerLock(dir, async () => 'acquired');
     assert.equal(result, 'acquired');
     assert.equal(existsSync(file), false);
   }
+});
+
+test('a lock from another host expires by age even when its PID is dead here', async t => {
+  const dir = workspace(t);
+  const file = join(dir, 'ledger.lock');
+  const exited = spawnSync(process.execPath, ['-e', '']);
+  assert.equal(exited.status, 0);
+  const lock = {pid:exited.pid, hostname:`other-${hostname()}`, startedAt:new Date().toISOString()};
+  writeFileSync(file, JSON.stringify(lock));
+  await assert.rejects(withLedgerLock(dir, async () => assert.fail('Unexpected lock takeover')), {code:'OUTCOMES_BUSY'});
+  writeFileSync(file, JSON.stringify({...lock, startedAt:new Date(Date.now() - 2 * 60 * 60 * 1000 - 1).toISOString()}));
+  assert.equal(await withLedgerLock(dir, async () => 'acquired'), 'acquired');
+  assert.equal(existsSync(file), false);
+});
+
+test('two contenders for one stale lock allow only one callback and save', async t => {
+  const dir = workspace(t);
+  const lock = join(dir, 'ledger.lock');
+  const ledgerFile = join(dir, 'ledger.json');
+  writeFileSync(lock, JSON.stringify({pid:process.pid, hostname:hostname(), startedAt:'2000-01-01T00:00:00Z'}));
+  const entered: string[] = [];
+  const run = (id: string) => withLedgerLock(dir, async save => {
+    entered.push(id);
+    save({version:1, startedOn:'2026-11-01', publications:[{id, path:examplePath, date:'2026-11-01', type:'refresh'}], collected:[]});
+  });
+
+  let second: Promise<void> | undefined;
+  let contested = false;
+  const beforeReplace = () => {
+    if (contested) return;
+    contested = true;
+    second = run('second');
+  };
+  // Start the second run immediately before the first can remove or replace the stale lock.
+  const {rmSync: remove, renameSync: rename} = fs;
+  t.mock.method(fs, 'rmSync', (...args: Parameters<typeof remove>) => {
+    if (args[0] === lock) beforeReplace();
+    return remove(...args);
+  });
+  t.mock.method(fs, 'renameSync', (...args: Parameters<typeof rename>) => {
+    if (args[1] === lock) beforeReplace();
+    return rename(...args);
+  });
+  syncBuiltinESMExports();
+  t.after(() => {
+    t.mock.restoreAll();
+    syncBuiltinESMExports();
+  });
+
+  const first = run('first');
+  assert.ok(second, 'the contenders must reach the same stale lock');
+  const results = await Promise.allSettled([first, second]);
+  const failures = results.filter(result => result.status === 'rejected');
+  assert.equal(failures.length, 1);
+  assert.equal(failures[0].reason.code, 'OUTCOMES_BUSY');
+  assert.equal(entered.length, 1);
+  assert.equal(readLedger(ledgerFile).publications[0].id, entered[0]);
+});
+
+test('a second checkpoint refuses to save when the ledger lock token has changed', async t => {
+  const dir = workspace(t);
+  const lock = join(dir, 'ledger.lock');
+  const ledgerFile = join(dir, 'ledger.json');
+  const original: Ledger = {version:1, startedOn:'2026-11-01', publications:[], collected:[]};
+  let replacement: string | undefined;
+  await assert.rejects(withLedgerLock(dir, async save => {
+    save(original);
+    replacement = JSON.stringify({...JSON.parse(readFileSync(lock, 'utf8')), token:'replacement'});
+    writeFileSync(lock, replacement);
+    save({...original, startedOn:'2026-11-02'});
+  }), {code:'OUTCOMES_BUSY'});
+  assert.deepEqual(readLedger(ledgerFile), original);
+  assert.equal(readFileSync(lock, 'utf8'), replacement);
 });
 
 test('publish registers both kinds after Sanity accepts the write and warns if the ledger is unavailable', async t => {

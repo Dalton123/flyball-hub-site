@@ -1,5 +1,6 @@
-import { randomUUID } from 'node:crypto';
-import { linkSync, mkdirSync, readFileSync, renameSync, rmSync, statSync, writeFileSync } from 'node:fs';
+import { createHash, randomUUID } from 'node:crypto';
+import { linkSync, mkdirSync, readFileSync, readdirSync, renameSync, rmdirSync, rmSync, statSync, writeFileSync } from 'node:fs';
+import { hostname } from 'node:os';
 import { join } from 'node:path';
 import { isDay, searchDate, type DateRange } from './dates.js';
 import { MeasurementError } from './errors.js';
@@ -78,14 +79,31 @@ export function writeLedger(file: string, ledger: Ledger) {
 }
 
 const lockMaxAgeMs = 2 * 60 * 60 * 1000;
+const busy = () => new MeasurementError('OUTCOMES_BUSY', 'Another process owns the outcomes ledger lock.');
+
+function parseLock(contents: string): {pid?: number; hostname?: string; startedAt?: string; token?: string} | null {
+  try { return JSON.parse(contents); }
+  catch { return null; }
+}
+
+function lockContents(token: string) {
+  return JSON.stringify({pid:process.pid, hostname:hostname(), startedAt:new Date().toISOString(), token});
+}
+
+function readLock(file: string) {
+  try { return readFileSync(file, 'utf8'); }
+  catch (error) {
+    if ((error as NodeJS.ErrnoException).code === 'ENOENT') return null;
+    throw error;
+  }
+}
 
 function lockIsStale(file: string, contents: string) {
-  let lock: {pid?: number; startedAt?: string} | null;
-  try { lock = JSON.parse(contents); }
-  catch { lock = null; }
+  const lock = parseLock(contents);
   const startedAt = Date.parse(lock?.startedAt ?? '');
-  const age = Date.now() - (Number.isFinite(startedAt) ? startedAt : statSync(file).mtimeMs);
-  if (age > lockMaxAgeMs) return true;
+  const timestamp = Number.isFinite(startedAt) ? startedAt : statSync(file, {throwIfNoEntry:false})?.mtimeMs;
+  if (timestamp !== undefined && Date.now() - timestamp > lockMaxAgeMs) return true;
+  if (lock?.hostname !== hostname()) return false;
   const pid = lock?.pid;
   if (typeof pid !== 'number' || !Number.isSafeInteger(pid) || pid <= 0) return false;
   try { process.kill(pid, 0); }
@@ -93,12 +111,63 @@ function lockIsStale(file: string, contents: string) {
   return false;
 }
 
+function tryRenameDirectory(from: string, to: string) {
+  try {
+    renameSync(from, to);
+    return true;
+  } catch (error) {
+    if (['EEXIST', 'ENOTEMPTY'].includes((error as NodeJS.ErrnoException).code ?? '')) return false;
+    throw error;
+  }
+}
+
+function updateLock(dir: string, previous: string, update: () => void) {
+  // Serialize mutations of this owner. A later owner uses a different guard.
+  const previousToken = parseLock(previous)?.token;
+  const generation = createHash('sha256').update(typeof previousToken === 'string' ? previousToken : previous).digest('hex');
+  const guard = join(dir, `ledger.${generation}.update`);
+  const token = randomUUID();
+  const pending = join(dir, `ledger.${token}.update`);
+  const owner = join(guard, token);
+  mkdirSync(pending, {mode:0o700});
+  try {
+    writeFileSync(join(pending, token), lockContents(token), {flag:'wx', mode:0o600});
+    // A directory with a live owner's file cannot be replaced by rename.
+    if (!tryRenameDirectory(pending, guard)) {
+      try {
+        for (const entry of readdirSync(guard)) {
+          const file = join(guard, entry);
+          const contents = readLock(file);
+          if (contents === null) continue;
+          if (!lockIsStale(file, contents)) return false;
+          // The token is part of the path, so this can only remove the observed owner.
+          rmSync(file, {force:true});
+        }
+      } catch (recoveryError) {
+        if ((recoveryError as NodeJS.ErrnoException).code !== 'ENOENT') throw recoveryError;
+      }
+      if (!tryRenameDirectory(pending, guard)) return false;
+    }
+    try {
+      update();
+      return true;
+    } finally {
+      rmSync(owner, {force:true});
+      try { rmdirSync(guard); }
+      catch (error) {
+        if (!['ENOENT', 'ENOTEMPTY', 'EEXIST'].includes((error as NodeJS.ErrnoException).code ?? '')) throw error;
+      }
+    }
+  } finally {
+    rmSync(pending, {recursive:true, force:true});
+  }
+}
+
 export async function withLedgerLock<T>(dir: string, run: (save: (ledger: Ledger) => void) => Promise<T>): Promise<T> {
   const file = join(dir, 'ledger.lock');
   const token = randomUUID();
   const pending = join(dir, `ledger.${token}.lock`);
-  const contents = JSON.stringify({pid:process.pid, startedAt:new Date().toISOString(), token});
-  const busy = () => new MeasurementError('OUTCOMES_BUSY', 'Another process owns the outcomes ledger lock.');
+  const contents = lockContents(token);
   try {
     mkdirSync(dir, {recursive:true, mode:0o700});
     // Publish a complete lock file in one step, so other processes can always inspect its owner.
@@ -107,14 +176,15 @@ export async function withLedgerLock<T>(dir: string, run: (save: (ledger: Ledger
       linkSync(pending, file);
     } catch (error) {
       if ((error as NodeJS.ErrnoException).code !== 'EEXIST') throw error;
-      try {
-        const existing = readFileSync(file, 'utf8');
-        if (!lockIsStale(file, existing) || readFileSync(file, 'utf8') !== existing) throw busy();
-        rmSync(file);
-      } catch (recoveryError) {
-        if ((recoveryError as NodeJS.ErrnoException).code !== 'ENOENT') throw recoveryError;
+      const existing = readLock(file);
+      if (existing === null) {
+        linkSync(pending, file);
+      } else if (!lockIsStale(file, existing) || !updateLock(dir, existing, () => {
+        if (readLock(file) !== existing) throw busy();
+        renameSync(pending, file);
+      })) {
+        throw busy();
       }
-      linkSync(pending, file);
     } finally {
       rmSync(pending, {force:true});
     }
@@ -125,18 +195,20 @@ export async function withLedgerLock<T>(dir: string, run: (save: (ledger: Ledger
   }
 
   const ownsLock = () => {
-    try { return readFileSync(file, 'utf8') === contents; }
-    catch (error) {
-      if ((error as NodeJS.ErrnoException).code === 'ENOENT') return false;
-      throw error;
-    }
+    const current = readLock(file);
+    return current !== null && parseLock(current)?.token === token;
   };
+  if (!ownsLock()) throw busy();
   try {
     return await run(ledger => {
-      if (!ownsLock()) throw busy();
-      writeLedger(join(dir, 'ledger.json'), ledger);
+      if (!updateLock(dir, contents, () => {
+        if (!ownsLock()) throw busy();
+        writeLedger(join(dir, 'ledger.json'), ledger);
+      })) throw busy();
     });
   } finally {
-    if (ownsLock()) rmSync(file, {force:true});
+    if (ownsLock()) updateLock(dir, contents, () => {
+      if (ownsLock()) rmSync(file, {force:true});
+    });
   }
 }

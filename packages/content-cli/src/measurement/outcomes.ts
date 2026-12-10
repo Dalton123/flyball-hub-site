@@ -1,4 +1,5 @@
-import { join } from 'node:path';
+import { join, resolve } from 'node:path';
+import matter from 'gray-matter';
 import { aggregatePageRows, contentDir, readSearchRows, type SearchReader } from '../overlap/gsc.js';
 import { pathFor } from '../overlap/retrieval.js';
 import type { Notice } from '../overlap/decisions.js';
@@ -6,7 +7,7 @@ import { client, type Sanity } from '../sanity.js';
 import { gscLagDays, isDay, oldestSearchDate, rangeEnding, searchDate, shiftDate, sourceDate, type DateRange } from './dates.js';
 import { MeasurementError, measurementFixes } from './errors.js';
 import { configuredGa4, zeroEvents, type Ga4Reader } from './ga4.js';
-import { matchesPlanSlot, planSlotLabel, readMeasurementPlan } from './plan.js';
+import { matchesPlanTarget, planSlotLabel, planTargets, readMeasurementPlan } from './plan.js';
 
 import {
   readLedger, windowDays, windowKey, withLedgerLock,
@@ -17,6 +18,17 @@ type Discovery = {publications: Publication[]; livePaths: Set<string>; unmatched
 
 type CommonOptions = {dir?: string; plan?: string};
 type Dependencies = {api?: Pick<Sanity, 'query'>; readGsc?: SearchReader; now?: Date; ga4?: Ga4Reader | null};
+
+function draftTarget(draft: string | undefined) {
+  if (!draft) return {};
+  try {
+    const {data} = matter.read(resolve(contentDir(), draft), {engines:{javascript:() => ({})}});
+    const text = (value: unknown) => typeof value === 'string' ? value.trim() || undefined : undefined;
+    return {id:text(data.sanity_id), slug:text(data.target_slug) ?? text(data.slug)};
+  } catch {
+    return {};
+  }
+}
 
 async function discover(options: CommonOptions, today: string, since: string, known: Map<string, Publication>, api?: Pick<Sanity, 'query'>): Promise<Discovery> {
   const slots = readMeasurementPlan(options.plan ?? join(contentDir(), 'pipeline', 'plan.json'), !options.plan);
@@ -43,7 +55,11 @@ async function discover(options: CommonOptions, today: string, since: string, kn
   const unmatchedRefreshes: string[] = [];
   for (const slot of slots) {
     if (slot.status !== 'published' || !(slot.type === 'refresh' || slot.target_slug)) continue;
-    const matches = pages.filter(page => matchesPlanSlot(slot, page.path));
+    const targets = planTargets(slot);
+    const draft = targets.length ? {} : draftTarget(slot.draft ?? slot.candidate?.draft);
+    const byId = draft.id ? pages.find(page => page._id === draft.id) : undefined;
+    if (draft.slug) targets.push(draft.slug);
+    const matches = byId ? [byId] : pages.filter(page => targets.some(target => matchesPlanTarget(target, page.path)));
     const page = matches.length === 1 ? matches[0] : undefined;
     const slotDate = sourceDate(slot.published_at ?? slot.date);
     const updated = sourceDate(page?._updatedAt);
@@ -60,6 +76,8 @@ async function discover(options: CommonOptions, today: string, since: string, kn
       return publication.date === slotDate;
     })) continue;
     if (!page || !slotDate || !earliest || !latest || !updated || updated < earliest || updated > latest || updated > today) {
+      if (slotDate && [...known.values()].some(publication =>
+        publication.type === 'refresh' && publication.date === slotDate && (!page || publication.path === page.path))) continue;
       unmatchedRefreshes.push(planSlotLabel(slot));
       continue;
     }
