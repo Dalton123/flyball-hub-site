@@ -9,6 +9,7 @@ import { readDraft, validate } from '../src/content.js';
 import { publish, verify } from '../src/operations.js';
 import { receiptPath } from '../src/receipt.js';
 import { refresh } from '../src/refresh.js';
+import { parsePageInserts, planPageInserts } from '../src/page-inserts.js';
 import { SanityMutationError, type Doc, type Sanity } from '../src/sanity.js';
 
 const original = {
@@ -275,8 +276,6 @@ test('a block with the same title but different content is not treated as applie
   const applied = structuredClone(state.live);
   const edits: [string,(faq: Doc) => void][] = [
     ['text', faq => { faq.richText[1].children[0].text = 'Edited by hand.'; }],
-    ['link destination', faq => { faq.richText[1].markDefs = [{_key:'l1',_type:'customLink',href:'https://example.com/a'}]; faq.richText[1].children[0].marks = ['l1']; }],
-    ['table cell', faq => { faq.richText.push({_key:'t1',_type:'table',rows:[{_key:'r1',_type:'tableRow',cells:['Edited']}]}); }],
   ];
   for (const [label,edit] of edits) {
     state.live = structuredClone(applied);
@@ -311,4 +310,22 @@ test('a nested block survives a JSON round trip and the receipt hash still match
   const [,intro] = plan.mutations[1].patch.set.pageBuilder;
   assert.deepEqual(intro,live.pageBuilder[1]);
   assert.equal(state.attempted,1);
+});
+
+test('already_applied notices a change to only a link destination or only a table cell', () => {
+  const body = 'See [the directory](https://example.com/clubs) for details.\n\n| Region | Clubs |\n| --- | --- |\n| North | 4 |';
+  const [insert] = parsePageInserts([{after:'intro',before:'cta',type:'textBlock',title:'FAQ',body}]);
+  const applied = planPageInserts(structuredClone(original),[insert]).pageBuilder;
+  const live = (edit?: (faq: Doc) => void) => {
+    const pageBuilder = JSON.parse(JSON.stringify(applied));
+    edit?.(pageBuilder[2]);
+    return {...structuredClone(original),pageBuilder};
+  };
+  assert.equal(planPageInserts(live(),[insert]).report.inserts[0].status,'already_applied');
+  const link = (faq: Doc) => faq.richText.find((block: Doc) => block.markDefs?.length).markDefs[0];
+  assert.equal(link(applied[2])?.customLink?.external,'https://example.com/clubs','fixture has a link mark');
+  assert.throws(() => planPageInserts(live(faq => { link(faq).customLink.external = 'https://example.com/other'; }),[insert]),{code:'PAGE_INSERT_ANCHORS'});
+  const table = (faq: Doc) => faq.richText.find((block: Doc) => block._type === 'table');
+  assert.ok(table(applied[2]),'fixture has a table');
+  assert.throws(() => planPageInserts(live(faq => { table(faq).rows[1].cells[1] = '5'; }),[insert]),{code:'PAGE_INSERT_ANCHORS'});
 });

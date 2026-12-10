@@ -304,48 +304,49 @@ test('help and offline validation expose the overlap contract without calling Sa
   assert.match(result.warnings[0].message,/best-dog-treats-uk/);
 });
 
-test('an unavailable GSC cache keeps a valid receipt, removes an expired one and then blocks stage',async t => {
+test('without GSC rows overlap retires a passing receipt first and keeps a blocking one',async t => {
   const ws = workspace(t);
   const file = ws.write('draft.md',readFileSync(example,'utf8').replace('Synthetic example','Best Dog Training Treats'));
   const legacy = ws.write('legacy.json',{results:[]});
   const current = ws.write('current.json',{gsc_query_page_rows:[]});
   const receipt = overlapReceiptPath(readDraft(file).contentHash,ws.dir);
   const statuses:boolean[] = [];
-  const deps = {api:readPages(otherTreats),ask:async (state:unknown) => {
+  const answer = (relationship: Relationship, probability: number, oneResult: number) => async (state:unknown) => {
     statuses.push((state as {gsc_available:boolean}).gsc_available);
-    return judgement('distinct',.90,.10);
-  }};
+    return judgement(relationship,probability,oneResult);
+  };
+  const distinct = {api:readPages(otherTreats),ask:answer('distinct',.90,.10)};
   const input = {file,receipt:ws.dir};
-  const missing = await overlap({...input,gsc:legacy},deps);
+  const missing = await overlap({...input,gsc:legacy},distinct);
   assert.equal(missing.data.receipt,null);
   assert.equal(existsSync(receipt),false);
   assert.equal(missing.notices[0].code,'OVERLAP_GSC_UNAVAILABLE');
   assert.match(missing.notices[0].next,/Run audit first/);
-  const ready = await overlap({...input,gsc:current},deps);
-  assert.equal(ready.data.receipt,receipt);
-  const unavailableAgain = await overlap({...input,gsc:legacy},deps);
-  assert.equal(unavailableAgain.data.cached,false);
+
+  // A passing receipt is removed before the run, so neither a clear rerun nor a Jev
+  // failure part-way through can leave an approval the run didn't confirm.
+  assert.equal((await overlap({...input,gsc:current},distinct)).data.receipt,receipt);
+  const unavailableAgain = await overlap({...input,gsc:legacy},distinct);
   assert.equal(unavailableAgain.data.receipt,null);
-  assert.equal(unavailableAgain.notices[0].code,'OVERLAP_GSC_UNAVAILABLE');
-  assert.equal(existsSync(receipt),true,'a receipt inside its validity window survives a GSC outage');
-  const saved = JSON.parse(readFileSync(receipt,'utf8'));
-  // An outage rerun that now finds a hard overlap must not leave the old receipt usable.
-  const contradicted = await overlap({...input,gsc:legacy},{...deps,ask:async (state:unknown) => {
-    statuses.push((state as {gsc_available:boolean}).gsc_available);
-    return judgement('same_intent',.95,.95);
-  }});
-  assert.ok(contradicted.notices.some(notice => notice.code === 'INTENT_OVERLAP'));
-  assert.equal(existsSync(receipt),false,'a receipt contradicted by the fresh check is removed');
+  assert.equal(existsSync(receipt),false,'a passing receipt is retired without GSC rows');
   await assert.rejects(stage(file,true,empty,{receipt:ws.dir}),{code:'OVERLAP_RECEIPT_REQUIRED'});
-  writeFileSync(receipt,JSON.stringify(saved));
-  writeFileSync(receipt,JSON.stringify({...saved,checkedAt:new Date(Date.now()-8*24*60*60*1000).toISOString()}));
-  const expired = await overlap({...input,gsc:legacy},deps);
-  assert.equal(expired.notices[0].code,'OVERLAP_GSC_UNAVAILABLE');
-  assert.equal(existsSync(receipt),false,'an expired receipt is removed');
+  assert.equal((await overlap({...input,gsc:current},distinct)).data.receipt,receipt);
+  await assert.rejects(overlap({...input,gsc:legacy},{api:readPages(otherTreats),ask:async () => { throw new Error('timeout'); }}),{code:'OVERLAP_JEV_FAILED'});
+  assert.equal(existsSync(receipt),false,'a failed run without GSC rows leaves no approval');
   await assert.rejects(stage(file,true,empty,{receipt:ws.dir}),{code:'OVERLAP_RECEIPT_REQUIRED'});
-  const missingFile = await overlap({...input,gsc:join(ws.dir,'missing.json')},deps);
-  assert.equal(missingFile.notices[0].code,'OVERLAP_GSC_UNAVAILABLE');
-  assert.deepEqual(statuses,[false,true,false,false,false,false]);
+
+  // A blocking receipt is kept, so the block can't turn into an overridable missing receipt.
+  const sameIntent = {api:readPages(otherTreats),ask:answer('same_intent',.95,.95)};
+  assert.equal((await overlap({...input,gsc:current},sameIntent)).data.receipt,receipt);
+  await assert.rejects(stage(file,true,empty,{receipt:ws.dir}),{code:'INTENT_OVERLAP'});
+  const blockedRerun = await overlap({...input,gsc:legacy},sameIntent);
+  assert.ok(blockedRerun.notices.some(notice => notice.code === 'INTENT_OVERLAP'));
+  assert.equal(existsSync(receipt),true,'a blocking receipt survives a run without GSC rows');
+  await assert.rejects(stage(file,true,empty,{receipt:ws.dir}),{code:'INTENT_OVERLAP'});
+
+  const missingFile = await overlap({...input,gsc:join(ws.dir,'missing.json')},distinct);
+  assert.equal(missingFile.notices.at(-1)?.code,'OVERLAP_GSC_UNAVAILABLE');
+  assert.deepEqual(statuses,[false,true,false,true,true,false,false]);
 });
 
 test('a receipt is replaced after seven days and is refused by stage while expired',async t => {
@@ -515,21 +516,25 @@ test('publish preview requires an authorised override for an unchecked staged do
   assert.deepEqual(result.overlapReceiptOverride,{reason:'Recovery approval'});
 });
 
-test('a corrupt receipt fails stage with its path and is replaced by the next overlap run',async t => {
+test('a corrupt receipt fails stage with its path and is replaced by an overlap run with GSC rows',async t => {
   const ws = workspace(t);
   const file = ws.write('draft.md',readFileSync(example,'utf8').replace('Synthetic example','Best Dog Training Treats'));
   const current = ws.write('current.json',{gsc_query_page_rows:[]});
   const legacy = ws.write('legacy.json',{results:[]});
   const receipt = overlapReceiptPath(readDraft(file).contentHash,ws.dir);
   const deps = {api:readPages(otherTreats),ask:async () => judgement('distinct',.90,.10)};
-  writeFileSync(receipt,'{not json');
-  await assert.rejects(stage(file,true,empty,{receipt:ws.dir}),(error:{code:string;message:string;next:string}) =>
-    error.code === 'OVERLAP_RECEIPT_INVALID' && error.message.includes(receipt) && /Delete the receipt/.test(error.next));
-  const outage = await overlap({file,receipt:ws.dir,gsc:legacy},deps);
-  assert.equal(outage.notices.at(-1)?.code,'OVERLAP_GSC_UNAVAILABLE');
-  assert.equal(existsSync(receipt),false,'an outage run removes a corrupt receipt');
-  writeFileSync(receipt,'{not json');
-  const ready = await overlap({file,receipt:ws.dir,gsc:current},deps);
-  assert.equal(ready.data.receipt,receipt);
-  assert.equal(JSON.parse(readFileSync(receipt,'utf8')).version,2);
+  assert.equal((await overlap({file,receipt:ws.dir,gsc:current},deps)).data.receipt,receipt);
+  const valid = JSON.parse(readFileSync(receipt,'utf8'));
+  const corrupt = ['{not json',JSON.stringify({...valid,judgements:valid.judgements.map((j: object) => ({...j,answers:{}}))})];
+  for (const content of corrupt) {
+    writeFileSync(receipt,content);
+    await assert.rejects(stage(file,true,empty,{receipt:ws.dir}),(error:{code:string;message:string;next:string}) =>
+      error.code === 'OVERLAP_RECEIPT_INVALID' && error.message.includes(receipt) && /replaces the receipt/.test(error.next));
+    const outage = await overlap({file,receipt:ws.dir,gsc:legacy},deps);
+    assert.equal(outage.notices.at(-1)?.code,'OVERLAP_GSC_UNAVAILABLE');
+    assert.equal(readFileSync(receipt,'utf8'),content,'a run without GSC rows leaves a corrupt receipt in place');
+    const ready = await overlap({file,receipt:ws.dir,gsc:current},deps);
+    assert.equal(ready.data.receipt,receipt);
+    assert.equal(JSON.parse(readFileSync(receipt,'utf8')).version,2);
+  }
 });

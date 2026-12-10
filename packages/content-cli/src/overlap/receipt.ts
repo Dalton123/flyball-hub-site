@@ -46,6 +46,11 @@ function writeAtomically(file: string, value: unknown, replace = false) {
   }
 }
 
+function decidable(judgement: Judgement) {
+  try { decide(judgement); return true; }
+  catch { return false; }
+}
+
 export function loadOverlapReceipt(hash: string, dir?: string): OverlapReceipt | undefined {
   const receipt = readJson(overlapReceiptPath(hash,dir)) as (Omit<Partial<OverlapReceipt>,'version'> & {version?:number}) | undefined;
   if (receipt === undefined || receipt?.version === 1) return undefined;
@@ -54,7 +59,7 @@ export function loadOverlapReceipt(hash: string, dir?: string): OverlapReceipt |
       !Number.isFinite(checkedAt) || typeof receipt.rivalFingerprint !== 'string' ||
       !/^[a-f0-9]{64}$/.test(receipt.rivalFingerprint) ||
       typeof receipt.gsc?.available !== 'boolean' || !Array.isArray(receipt.judgements) ||
-      receipt.judgements.some(j => typeof j?.model !== 'string' || typeof j.rival?.id !== 'string' || !j.answers)) {
+      receipt.judgements.some(j => typeof j?.model !== 'string' || typeof j.rival?.id !== 'string' || !j.answers || !decidable(j as Judgement))) {
     throw new OverlapError('OVERLAP_RECEIPT_INVALID', `Invalid overlap receipt: ${overlapReceiptPath(hash,dir)}`);
   }
   const age = Date.now() - checkedAt;
@@ -78,17 +83,21 @@ export function removeOverlapReceipt(hash: string, dir?: string) {
   catch (error) { if ((error as NodeJS.ErrnoException).code !== 'ENOENT') throw error; }
 }
 
-// Used when query/page evidence is unavailable. Keeps a receipt that is still valid and
-// agrees with the fresh check; removes one that has expired, is corrupt, or that the
-// fresh check contradicts (it found an overlap the receipt did not record).
-export function pruneOverlapReceiptWithoutGsc(hash: string, freshBlocks: boolean, dir?: string) {
+// Used before an overlap run that has no query/page evidence, which can't write a receipt.
+// A receipt that would let stage pass (clear, review-only or expired) is removed first, so
+// the run can't leave an approval it hasn't confirmed. A receipt that blocks stage with
+// INTENT_OVERLAP is kept, so the block can't become an overridable missing receipt. A
+// corrupt receipt is kept too: stage reports it, and a run with evidence replaces it.
+export function retireOverlapReceiptWithoutGsc(hash: string, dir?: string) {
   if (!existsSync(overlapReceiptPath(hash,dir))) return;
   let current: OverlapReceipt | undefined;
   try { current = loadOverlapReceipt(hash,dir); }
   catch (error) {
-    if (!(error instanceof OverlapError && error.code === 'OVERLAP_RECEIPT_INVALID')) throw error;
+    if (error instanceof OverlapError && error.code === 'OVERLAP_RECEIPT_INVALID') return;
+    throw error;
   }
-  if (!current || freshBlocks) removeOverlapReceipt(hash,dir);
+  if (current?.judgements.some(judgement => decide(judgement)?.code === 'INTENT_OVERLAP')) return;
+  removeOverlapReceipt(hash,dir);
 }
 
 export function requireOverlapReceipt(hash: string, dir?: string, allowMissing = false) {
