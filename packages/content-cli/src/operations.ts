@@ -1,4 +1,4 @@
-import { unlinkSync } from 'node:fs';
+import { unlinkSync, readFileSync } from 'node:fs';
 import { draftHash, receiptForDocument, receiptPath, type Receipt } from './receipt.js';
 import { JSDOM } from 'jsdom';
 import { deployStatus, dispatchPublish } from './deploy.js';
@@ -88,7 +88,67 @@ export function classifyLink(url:string,status:number,finalUrl=url) {
   const state = issues.length ? 'fail' : amazon && status === 503 ? 'unverified' : status >= 200 && status < 400 ? 'pass' : 'fail';
   return {url,finalUrl,status,state,issues,stock: amazon || awin ? 'unverified' : 'not-applicable'};
 }
-export async function linksVerify(input:string, api?:Sanity) {
+export class EvidenceError extends Error {}
+
+type EvidenceEntry = {
+  checked: number;
+  in_stock?: boolean;
+  opened_in_browser?: boolean;
+};
+
+const londonDate = new Intl.DateTimeFormat('en-CA', {timeZone:'Europe/London', year:'numeric', month:'2-digit', day:'2-digit'});
+const dayMs = 86400000;
+
+function parseDay(value: string) {
+  if (!/^\d{4}-\d{2}-\d{2}$/.test(value)) return NaN;
+  const day = Date.parse(`${value}T00:00:00Z`);
+  return Number.isFinite(day) && new Date(day).toISOString().slice(0,10) === value ? day : NaN;
+}
+
+// Keep the URL literal, including its affiliate tag, apart from a trailing slash in the path.
+const evidenceUrl = (url: string) => url.replace(/^([^?#]*?)\/(?=[?#]|$)/, '$1');
+
+function loadEvidence(file: string | undefined, on: number, days: number) {
+  let input: unknown = [];
+  if (file !== undefined) {
+    try { input = JSON.parse(readFileSync(file, 'utf8')); }
+    catch (error) { throw new EvidenceError(`Cannot read evidence: ${(error as Error).message}`); }
+  }
+  if (!Array.isArray(input)) throw new EvidenceError('Evidence must be an array');
+
+  const byUrl = new Map<string, EvidenceEntry[]>();
+  for (const entry of input) {
+    if (typeof entry?.url !== 'string' || typeof entry.checked_at !== 'string') continue;
+    const match = /^(\d{4}-\d{2}-\d{2})T\d{2}:\d{2}:\d{2}(?:\.\d+)?(?:Z|[+-]\d{2}:\d{2})$/.exec(entry.checked_at);
+    if (!match || !Number.isFinite(parseDay(match[1]))) continue;
+    const checked = Date.parse(entry.checked_at);
+    if (!Number.isFinite(checked)) continue;
+    const day = parseDay(londonDate.format(checked));
+    if (day > on || on - day > days * dayMs) continue;
+
+    const url = evidenceUrl(entry.url);
+    const entries = byUrl.get(url) ?? [];
+    entries.push({checked, in_stock:entry.in_stock, opened_in_browser:entry.opened_in_browser});
+    byUrl.set(url, entries);
+  }
+  for (const entries of byUrl.values()) entries.sort((a,b) => b.checked - a.checked);
+  return byUrl;
+}
+
+function confirms(entries: EvidenceEntry[], field: 'in_stock' | 'opened_in_browser') {
+  const latest = entries[0];
+  return latest?.[field] === true && entries.every(entry =>
+    entry[field] !== false && (entry.checked !== latest.checked || entry[field] === true));
+}
+
+export async function linksVerify(input:string, api?:Sanity, options: {evidence?:string; on?:string; days?:number; request?:typeof fetch} = {}) {
+  const today = londonDate.format(new Date());
+  const on = parseDay(options.on ?? today);
+  const days = options.days ?? 7;
+  if (!Number.isFinite(on) || !Number.isInteger(days) || days < 0) throw new EvidenceError('Invalid evidence date or days');
+  if (on < parseDay(today)) throw new EvidenceError('Evidence date cannot be earlier than today in Europe/London');
+  const evidence = loadEvidence(options.evidence, on, days);
+  const request = options.request || fetch;
   let body:string;
   if (input.endsWith('.md')) body=readDraft(input).content;
   else { api ||= client(); const doc=await findDocument(api,input); body=toMarkdown(doc.richText); }
@@ -100,8 +160,22 @@ export async function linksVerify(input:string, api?:Sanity) {
     for (const mark of block.markDefs || []) { const href=mark.href || mark.customLink?.external; if (typeof href === 'string' && /^https?:\/\//i.test(href)) links.push(href); }
   }
   const results = await Promise.all([...new Set(links)].map(async url => {
-    try { let res=await fetch(url,{method:'HEAD',redirect:'follow',signal:AbortSignal.timeout(15000)}); if ([403,405].includes(res.status)) res=await fetch(url,{redirect:'follow',signal:AbortSignal.timeout(15000)}); return classifyLink(url,res.status,res.url); }
-    catch(e) { return {url,status:0,state:'fail',issues:[(e as Error).message]}; }
+    try {
+      let res = await request(url, {method:'HEAD', redirect:'follow', signal:AbortSignal.timeout(15000)});
+      if ([403,405].includes(res.status)) res = await request(url, {redirect:'follow', signal:AbortSignal.timeout(15000)});
+      const result = classifyLink(url, res.status, res.url || url);
+      const entries = evidence.get(evidenceUrl(url)) ?? [];
+      const cleared: string[] = [];
+      if (result.stock === 'unverified' && confirms(entries, 'in_stock')) {
+        result.stock = 'verified';
+        cleared.push('stock');
+      }
+      if ([403,503].includes(result.status) && !result.issues.length && confirms(entries, 'opened_in_browser')) {
+        result.state = 'pass';
+        cleared.push('browser');
+      }
+      return {...result, evidenceCleared:cleared};
+    } catch (e) { return {url,status:0,state:'fail',issues:[(e as Error).message],evidenceCleared:[] as string[]}; }
   }));
   return {valid:results.every(r=>r.state === 'pass' && (!('stock' in r) || r.stock !== 'unverified')),results};
 }

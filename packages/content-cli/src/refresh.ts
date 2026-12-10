@@ -3,11 +3,14 @@ import { readDraft, toBlocks, toMarkdown } from './content.js';
 import { client, findDocument, type Doc, type Sanity } from './sanity.js';
 
 const allowed = new Set(['title', 'description', 'seoTitle', 'seoDescription']);
-const controls = new Set(['sanity_id', 'target_slug', 'sanity_revision', 'fields']);
+const controls = new Set(['sanity_id', 'target_slug', 'sanity_revision', 'fields', 'slug', 'keywords', 'status', 'revision_type', 'contains_affiliates', 'image_candidates', 'sponsor_card', 'draft_review', 'sources', 'schema_markup']);
 
 /** Field selection is explicit; omitted fields never acquire generated defaults. */
 export function refreshCandidate(live: Doc, data: Doc, body: string) {
   if (!live._id || live._id.startsWith('drafts.') || !live._rev) throw new Error('Published ID and revision required');
+  if ('slug' in data && (typeof data.slug !== 'string' || !data.slug || ![live.slug?.current, live.slug?.current?.split('/').pop()].includes(data.slug))) {
+    throw new Error('Published slug does not match slug');
+  }
   if (!Array.isArray(data.fields) || !data.fields.length) throw new Error('frontmatter fields must explicitly list the fields to change');
   for (const field of data.fields) {
     if (typeof field !== 'string' || (!allowed.has(field) && field !== 'richText')) throw new Error(`Field not allowed: ${field}`);
