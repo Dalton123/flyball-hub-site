@@ -33,7 +33,7 @@ function similarity(left: Set<string>, right: Set<string>) {
   return {shared, score:shared.length / (left.size + right.size - shared.length || 1)};
 }
 
-function queryMatch(target: string, query: string) {
+export function queryMatch(target: string, query: string) {
   if (target.trim().replace(/\s+/g, ' ').toLowerCase() === query) return true;
   const match = similarity(tokens(target), tokens(query));
   return match.shared.length >= 2 && match.score >= 2 / 3;
@@ -47,7 +47,7 @@ function markdownExcerpt(markdown: string) {
   };
 }
 
-const pathFor = (value: string | undefined, type: string | undefined) => {
+export const pathFor = (value: string | undefined, type: string | undefined) => {
   if (!value) return undefined;
   const prefixes: Record<string,string> = {blog:'/blog/', breed:'/breeds/', organisation:'/organisations/'};
   return normal(/^(\/|https?:\/\/)/.test(value) ? value : (prefixes[type ?? 'blog'] || '/') + value);

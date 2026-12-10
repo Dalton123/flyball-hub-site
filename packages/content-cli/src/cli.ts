@@ -1,4 +1,7 @@
 import matter from 'gray-matter';
+import { demand } from './measurement/demand.js';
+import { MeasurementError, measurementFixes } from './measurement/errors.js';
+import { outcomes, outcomesReport } from './measurement/outcomes.js';
 import { planningCommands } from './planning/commands.js';
 import { client, findDocument } from './sanity.js';
 import { readDraft, toMarkdown } from './content.js';
@@ -19,9 +22,47 @@ class CommandOutput {
   constructor(public data:unknown, public notices:Notice[] = [], public failure?:{code:string;message:string;next:string}) {}
 }
 const required = (arg:string|undefined, name:string) => { if (!arg) throw new Error(`Missing ${name}`); return arg; };
-// Register future command groups here (plan, audit, images) without changing dispatch.
+function measurementArgs(args: string[], flags: Set<string>, options: Record<string,string>, allowed: string[]) {
+  if (args.length || [...flags, ...Object.keys(options)].some(option => option !== '--json' && !allowed.includes(option))) {
+    throw new Error('Invalid measurement arguments: check help --json for available options');
+  }
+}
+
+const outcomeOptions = (opts: Record<string,string>) => ({dir:opts['--dir'], plan:opts['--plan']});
+
+const outcomeErrors = ['MEASUREMENT_SANITY_UNAVAILABLE', 'MEASUREMENT_PLAN_INVALID', 'OUTCOMES_LEDGER_INVALID'] as const;
+const measurementErrors: Record<string, (keyof typeof measurementFixes)[]> = {
+  audit:['GSC_UNAVAILABLE'],
+  demand:['GSC_UNAVAILABLE', 'MEASUREMENT_SANITY_UNAVAILABLE', 'MEASUREMENT_SITEMAP_UNAVAILABLE', 'MEASUREMENT_PLAN_INVALID'],
+  outcomes:[...outcomeErrors],
+  'outcomes collect':[...outcomeErrors, 'GSC_UNAVAILABLE', 'OUTCOMES_BUSY'],
+  'outcomes report':['OUTCOMES_LEDGER_INVALID', 'OUTCOMES_LEDGER_MISSING'],
+};
+const measurementWarnings: Record<string, (keyof typeof measurementFixes)[]> = {
+  outcomes:['OUTCOMES_REFRESH_UNMATCHED'],
+  'outcomes collect':['GA4_UNAVAILABLE', 'OUTCOMES_REFRESH_UNMATCHED'],
+};
 export const commands: Record<string,Handler> = {
   ...planningCommands,
+  async demand(args, flags, opts) {
+    measurementArgs(args, flags, opts, ['--plan']);
+    return demand({plan:opts['--plan']});
+  },
+  async outcomes(args, flags, opts) {
+    measurementArgs(args, flags, opts, ['--due', '--dir', '--plan']);
+    if (!flags.has('--due')) throw new Error('Missing --due');
+    const {data, notices} = await outcomes({action:'due', ...outcomeOptions(opts)});
+    return new CommandOutput(data, notices);
+  },
+  async 'outcomes collect'(args, flags, opts) {
+    measurementArgs(args, flags, opts, ['--dir', '--plan']);
+    const {data, notices} = await outcomes({action:'collect', ...outcomeOptions(opts)});
+    return new CommandOutput(data, notices);
+  },
+  async 'outcomes report'(args, flags, opts) {
+    measurementArgs(args, flags, opts, ['--dir', '--since']);
+    return outcomesReport({dir:opts['--dir'], since:required(opts['--since'], '--since')});
+  },
   async help() { return {commands: help}; },
   async refresh(args,flags) { return refresh(required(args[0],'file'), flags.has('--dry-run')); },
   async 'images pick'(_args,_flags,opts) { return pickImages(required(opts['--query'],'query'), (opts['--tags'] || '').split(',').filter(Boolean)); },
@@ -66,12 +107,17 @@ const help = [
   ['deploy-status','Check deployment','[--wait] [--timeout seconds]','none'], ['verify','Verify live post','<slug>','none'],
   ['plan show','Read plan','','none'], ['plan add','Add a candidate','<title> [notes]','vault write'], ['plan bump','Replace a slot','<date> <title> <evidence>','vault write'],
   ['plan score','Score candidates','[file] [window] [--gsc file] [--plan file]','vault write and Jev usage'], ['plan generate','Generate a plan','','vault write'], ['audit','Audit site content','','vault write'],
+  ['outcomes','List closed measurement windows awaiting collection','--due [--dir dir] [--plan file]','none'],
+  ['outcomes collect','Collect final Search Console metrics and optional GA4 counts','[--dir dir] [--plan file]','local outcomes ledger write'],
+  ['outcomes report','Show measurement windows collected since a date','--since YYYY-MM-DD [--dir dir]','none'],
+  ['demand','Rank Search Console demand and refresh opportunities','[--plan file]','none'],
   ['overlap','Check draft or topic intent, or rank site pairs','(<file> [--receipt dir] | --title text --query text) [--plan file] [--gsc file] | --site [--gsc file]','Jev usage for rival judgements; local receipt for drafts; none in site mode'],
 ].map(([command,purpose,arguments_,sideEffects])=>{
   const overlapCodes = command === 'overlap'
     ? ['INTENT_OVERLAP','INTENT_OVERLAP_REVIEW','LINK_SUGGESTED','OVERLAP_GSC_REQUIRED','OVERLAP_GSC_UNAVAILABLE','OVERLAP_JEV_FAILED']
     : ['validate','stage','publish'].includes(command) ? ['OVERLAP_RECEIPT_REQUIRED','INTENT_OVERLAP',...(command === 'validate' ? [] : ['OVERLAP_BYPASS_DENIED'])] : [];
-  const errorCodes = ['COMMAND_FAILED', 'INVALID_ARGUMENT', ...overlapCodes,
+  const warningCodes = measurementWarnings[command] ?? [];
+  const errorCodes = ['COMMAND_FAILED', 'INVALID_ARGUMENT', ...overlapCodes, ...(measurementErrors[command] ?? []),
     ...(command === 'images use' ? ['IMAGE_UNSAFE','IMAGE_USE_FAILED'] : []),
     ...(command === 'stage' ? ['STAGE_REFRESH_SPEC'] : []),
     ...(command === 'validate' ? ['VALIDATION_FAILED'] : []),
@@ -84,21 +130,29 @@ const help = [
     stage:['draft','Sanity draft and published state','overlap receipt'],
     publish:['Sanity draft and published state','stage or refresh receipt'],
     'plan score':['candidate JSON','published Sanity pages','plan','GSC audit cache'],
+    demand:['final Search Console page, query and query/page rows','published Sanity pages','site sitemap','optional plan'],
+    outcomes:['published Sanity documents','outcomes ledger','plan'],
+    'outcomes collect':['published Sanity documents','final Search Console page rows','outcomes ledger','plan','optional GA4'],
+    'outcomes report':['outcomes ledger','inclusive collection date'],
     audit:['site sitemap','published Sanity documents','Search Console page and query/page rows'],
   };
-  const dataSchema = command === 'overlap'
-    ? '{candidate, judgements[], gsc, receipt, cached} or {pairs[], gscFile} in site mode'
-    : 'command-specific data';
+  const schemas: Record<string,string> = {
+    overlap:'{candidate, judgements[], gsc, receipt, cached} or {pairs[], gscFile} in site mode',
+    demand:'{periods, rowCounts, method, nearPageOne[], decaying[], refreshCandidates[], competingPages[], unknownDemand[]}',
+    outcomes:'{ledger, finalDay, registered, due[], unmatchedRefreshes[], collected[]}',
+    'outcomes report':'{ledger, since, winners[], losers[], unchanged[], newPublications[], incompleteRefreshes[], markdown}',
+  };
+  const dataSchema = schemas[command === 'outcomes collect' ? 'outcomes' : command] ?? 'command-specific data';
   return {
-    command,purpose,arguments:arguments_,sideEffects,inputs:inputs[command] ?? [],errorCodes,
+    command,purpose,arguments:arguments_,sideEffects,inputs:inputs[command] ?? [],errorCodes,warningCodes,
     outputSchema:{ok:'boolean',code:'string or null',data:dataSchema,warnings:'notice[]',next:'string[]',error:'legacy error object or null'},
-    fixes:Object.fromEntries([...overlapCodes,...(command === 'validate' ? ['POSSIBLE_OVERLAP'] : [])]
-      .map(code => [code,overlapFixes[code as keyof typeof overlapFixes]])),
+    fixes:{...Object.fromEntries([...(measurementErrors[command] ?? []), ...warningCodes].map(code => [code, measurementFixes[code]])), ...Object.fromEntries([...overlapCodes,...(command === 'validate' ? ['POSSIBLE_OVERLAP'] : [])]
+      .map(code => [code,overlapFixes[code as keyof typeof overlapFixes]]))},
   };
 });
 class ResultError extends Error { constructor(message:string,public data:unknown) { super(message); } }
-const valueOptions = new Set(['--file','--timeout','--query','--tags','--alt','--credit','--evidence','--on','--days','--title','--gsc','--plan','--receipt','--reason']);
-const booleanFlags = new Set(['--json','--dry-run','--markdown','--wait','--site','--no-overlap-receipt']);
+const valueOptions = new Set(['--file','--timeout','--query','--tags','--alt','--credit','--evidence','--on','--days','--title','--gsc','--plan','--receipt','--reason','--dir','--since']);
+const booleanFlags = new Set(['--json','--dry-run','--markdown','--wait','--site','--no-overlap-receipt','--due']);
 function parseArgs(argv: string[]) {
   const flags = new Set<string>();
   const options: Record<string,string> = {};
@@ -116,6 +170,7 @@ function parseArgs(argv: string[]) {
   }
   let name = positional.shift() || '';
   if (name === 'links' || name === 'images') name = `${name} ${positional.shift() || ''}`.trim();
+  if (name === 'outcomes' && (positional[0] === 'collect' || positional[0] === 'report')) name = `${name} ${positional.shift()}`;
   return { name, positional, flags, options, argumentError };
 }
 
@@ -129,6 +184,8 @@ async function main() {
     const {document,markdown} = data as {document:Record<string,unknown>;markdown:string};
     const fields=Object.fromEntries(Object.entries(document).filter(([key]) => !key.startsWith('_') && key !== 'richText'));
     console.log(matter.stringify(markdown, {...fields, type:document._type, sanity_id:document._id, slug:(document.slug as {current:string})?.current}));
+  } else if (name === 'outcomes report' && !flags.has('--json')) {
+    console.log((data as ReturnType<typeof outcomesReport>).markdown);
   } else if (data instanceof CommandOutput) {
     const review = name === 'overlap' && data.notices.find(notice => notice.code === 'INTENT_OVERLAP_REVIEW');
     const error = data.failure || (review || undefined);
@@ -148,7 +205,7 @@ function print(result: unknown, flags: Set<string>) {
 
 main().catch((e:Error & {code?:string;next?:string}) => {
   const name = args.name === 'plan' && args.positional[0] ? `plan ${args.positional[0]}` : args.name || null;
-  const code=(e instanceof OverlapError || e.code === 'IMAGE_UNSAFE' || e.code === 'STAGE_REFRESH_SPEC' ? e.code : undefined) || (e instanceof ResultError && name === 'validate' ? 'VALIDATION_FAILED' : e instanceof ResultError && name === 'links verify' ? 'LINKS_INVALID' : /^(Missing |Unknown option|Unknown command|Invalid overlap arguments)/.test(e.message) ? 'INVALID_ARGUMENT' : name === 'refresh' ? 'REFRESH_FAILED' : name === 'plan bump' ? 'PLAN_BUMP_FAILED' : name === 'images use' ? 'IMAGE_USE_FAILED' : e instanceof EvidenceError ? 'EVIDENCE_INVALID' : 'COMMAND_FAILED');
+  const code=(e instanceof MeasurementError || e instanceof OverlapError || e.code === 'IMAGE_UNSAFE' || e.code === 'STAGE_REFRESH_SPEC' ? e.code : undefined) || (e instanceof ResultError && name === 'validate' ? 'VALIDATION_FAILED' : e instanceof ResultError && name === 'links verify' ? 'LINKS_INVALID' : /^(Missing |Unknown option|Unknown command|Invalid (overlap|measurement) arguments)/.test(e.message) ? 'INVALID_ARGUMENT' : name === 'refresh' ? 'REFRESH_FAILED' : name === 'plan bump' ? 'PLAN_BUMP_FAILED' : name === 'images use' ? 'IMAGE_USE_FAILED' : e instanceof EvidenceError ? 'EVIDENCE_INVALID' : 'COMMAND_FAILED');
   const next=e.next || (code === 'VALIDATION_FAILED' ? 'Fix the reported validation errors and retry.' : code === 'LINKS_INVALID' ? 'Fix failed links or supply current supporting evidence.' : code === 'INVALID_ARGUMENT' ? 'Run help --json and correct the arguments.' : code === 'REFRESH_FAILED' ? 'Correct the refresh spec or inspect Sanity state before retrying.' : code === 'PLAN_BUMP_FAILED' ? 'Correct the slot or supply sufficient event evidence.' : code === 'IMAGE_USE_FAILED' ? 'Check the image source and inspect Sanity state before retrying.' : code === 'EVIDENCE_INVALID' ? 'Check the evidence file, date and freshness options.' : 'Inspect the error and correct the input or environment.');
   print({ok:false,command:name,code,data:e instanceof ResultError?e.data:null,warnings:[],next:[next],error:{code,message:e.message,next}}, args.flags);
   process.exitCode=1;

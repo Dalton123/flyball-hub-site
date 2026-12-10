@@ -7,7 +7,7 @@ import {jev,ledger,calculateTopic} from './jev.js';
 import type {Jev} from './jev.js';
 import {bumpDecision} from './questions.js';
 import {generatePlan} from './generate.js';
-import {contentDir as root,gscRows,loadQueryCache,normal,siteUrls} from '../overlap/gsc.js';
+import {aggregatePageRows,contentDir as root,gscRows,loadQueryCache,normal,siteUrls} from '../overlap/gsc.js';
 import {jevExcerpt,jevSharedQueries,livePages,planSlots,retrieve,topic} from '../overlap/retrieval.js';
 export {gscDir,normal} from '../overlap/gsc.js';
 const path=(f:string)=>join(root(),'pipeline',f);
@@ -52,16 +52,7 @@ async function plan(args:string[], ask:Jev=jev, options:ScoreOptions={}) {
  if(action==='score'){const input=args[0]||path(`candidates-${today()}.json`);const candidates=read(input);const window=args[1]||`${addDays(1)} to ${addDays(56)}`;const output=path(`scored-candidates-${today()}.json`);const result=await scoreTopics(candidates,window,ask,{...options,plan:options.plan ?? (existsSync(file) ? file : undefined)});save(output,result);return {scored:result.length,output,usage:ledger()};}
  throw new Error('Usage: plan add|bump|show|score [candidates.json] ["YYYY-MM-DD to YYYY-MM-DD"]|generate');
 }
-export function aggregatePageRows(rows:any[]) {
- const pages = new Map<string, {clicks:number; impressions:number; position:number}>();
- for (const row of rows) {
-  if (!Array.isArray(row.keys) || row.keys.length !== 1) throw new Error('Expected page-dimension rows');
-  const key=normal(row.keys[0]); const previous=pages.get(key);
-  const impressions=(previous?.impressions || 0)+row.impressions;
-  pages.set(key,{clicks:(previous?.clicks || 0)+row.clicks,impressions,position:impressions ? ((previous?.position || 0)*(previous?.impressions || 0)+row.position*row.impressions)/impressions : 0});
- }
- return pages;
-}
+export { aggregatePageRows } from '../overlap/gsc.js';
 export async function audit(deps: {
  readSite?:typeof siteUrls; readGsc?:typeof gscRows; api?:Pick<Sanity,'query'>; ask?:Jev; readLedger?:typeof ledger;
 } = {}){

@@ -1,6 +1,6 @@
 # Flyball content CLI
 
-From the repo root, run `node packages/content-cli/bin/flyball.js <command>`. Add `--json` for the machine-readable `{ok, code, data, warnings, next}` envelope. Existing callers can still read `command` and `error`. Run `help --json` for arguments, side effects, codes and overlap fixes. Exit 0 means pass, 1 means error and 2 means overlap review. Tokens come from `SANITY_API_READ_TOKEN`, `SANITY_API_WRITE_TOKEN`, or `~/.config/sanity/token`; keep tokens and real drafts outside this public repo.
+From the repo root, run `node packages/content-cli/bin/flyball.js <command>`. Add `--json` for the machine-readable `{ok, code, data, warnings, next}` envelope. Existing callers can still read `command` and `error`. Run `help --json` for arguments, side effects, codes and recovery steps. Exit 0 means pass, 1 means error and 2 means overlap review. Tokens come from `SANITY_API_READ_TOKEN`, `SANITY_API_WRITE_TOKEN`, or `~/.config/sanity/token`; keep tokens and real drafts outside this public repo.
 
 ## Ordered recipe
 
@@ -12,6 +12,8 @@ From the repo root, run `node packages/content-cli/bin/flyball.js <command>`. Ad
 6. For an existing page, create a Markdown file with `sanity_id` or `target_slug` and an explicit `fields` list. Fields currently supported are `title`, `description`, `seoTitle`, `seoDescription`, and `richText`. Run `refresh <file.md> --dry-run`. **Done:** the field-by-field diff, protected content, published revision and proposed draft creation match the intended change. Once draft creation is authorised, run `refresh <file.md>`: it creates a draft only if none exists and records the published revision, field diff and draft hash in `flyball-content/pipeline/receipts/<slug>.json` (override the root with `FLYBALL_CONTENT_DIR`). Keep and sync this receipt to the machine used for publication: publication uses it to guard the published revision atomically. Without it, publish follows the ordinary draft promotion path. If creation fails or its outcome is uncertain, inspect Sanity before removing the retained receipt.
 7. Run `publish <slug> --dry-run`, inspect the draft status and published revision guard, and review in Studio. For new posts, the staged document must still match the overlap receipt binding. For refreshes, changes outside the fields in the refresh receipt are refused. If the published revision moved, the transaction fails without deleting the draft. **Done:** the intended versions and changes are confirmed. Once publication and deploy are authorised, run `publish <slug>`.
 8. **Done:** the specifically correlated deploy succeeds and live verification passes. `deploy-status [--wait] [--timeout <seconds>]` checks the latest run independently; `verify <slug>` checks the post, blog index and sitemap. If publish reports a later dispatch or deploy error, Sanity may already be published: inspect state before retrying.
+
+9. On Monday, run `outcomes --due --json` and `outcomes collect --json`. Use `outcomes report --since YYYY-MM-DD` with the date of the previous brief and quote the results table. At the monthly audit, run `demand --plan /path/to/plan.json --json` and use `refreshCandidates` to shortlist pages. Check `alreadyPlanned` before proposing a refresh.
 
 ## Check for overlapping intent
 
@@ -54,3 +56,30 @@ Editorial metadata such as `slug`, `image_candidates`, `sponsor_card`, `draft_re
 Set `FLYBALL_CONTENT_DIR` to the content vault if it differs from `~/Documents/vaults/flyball-content`. `plan show` prints the saved plan. `plan add "Title" "Notes"` records a candidate needing research. `plan bump 2027-01-05 "Timely title" "Official event date, source and duplicate-check evidence"` evaluates the bump truth table and replaces an eligible evergreen slot and marks it `needs-dalton-ok`; the former draft and its review remain only in `previous`. Tier 1 slots cannot be bumped. These local changes do not publish. `plan score [candidate-json]` retrieves live and planned rivals for the existing duplicate question, then scores the candidate array with Jev; the API key comes from `TYPESAFE_API_KEY` or `~/.config/typesafe/api-key`. Supply each candidate with comparable, sourced SERP gaps, relevant site-query and neighbouring-page evidence; missing target-page rows mean unknown demand. Review the answers, uncertain bump signals and evidence before planning. `plan generate` rebuilds the December 2026–February 2027 proposal from the saved scores and audit; it refuses plans containing manual additions or non-proposed slots. Its schedule and sprint dates are specific to that window.
 
 `audit` fetches the sitemap, published Sanity documents and 90-day Search Console page and query/page rows (using the local GSC service), combining URL variants with impression-weighted position; it writes JSON and Markdown into the vault. It reports missing or ambiguous Sanity sources instead of inventing scores. The refresh priority is `impressions × max(0, average position − 3) × (1 − quality / 10)`: high impressions, distance from the top three and low page quality increase priority. This is a triage heuristic, not predicted traffic. Missing GSC rows remain unranked. Pages assembled from dynamic content may have incomplete Sanity fields; inspect their rendered content before relying on a low score. The Jev usage ledger is in `~/.cache/flyball-pipeline/l7/jev-usage.json`; the default estimated spend cap is $1.50. Set `FLYBALL_JEV_LEDGER` and `FLYBALL_JEV_SPEND_CAP` to isolate and cap a new run. Check the current model price before reuse.
+
+
+## Measure outcomes and demand
+
+Run these commands from the repo root.
+
+```sh
+node packages/content-cli/bin/flyball.js outcomes --due --json
+node packages/content-cli/bin/flyball.js outcomes collect --json
+node packages/content-cli/bin/flyball.js outcomes report --since YYYY-MM-DD
+node packages/content-cli/bin/flyball.js demand --plan /path/to/plan.json --json
+```
+
+### Outcomes ledger
+
+- `outcomes --due` lists uncollected windows whose last day is at least three Pacific calendar days ago. Due windows stay on the list until collection succeeds.
+- `outcomes collect` registers Sanity URLs with a `publishedAt` date. For each completed refresh, keep `target_slug`, `status: published`, and `published_at` on the plan slot. The CLI uses that slot to identify the corresponding Sanity `_updatedAt`. If a later edit has replaced that timestamp before registration, the command reports `OUTCOMES_REFRESH_UNMATCHED`. Use `--plan <file>` to override `<content dir>/pipeline/plan.json`.
+- The ledger uses the first 7, 28 and 90 full Pacific days after the publish or refresh date. A refresh baseline covers the same number of days before that date. The publish or refresh day is excluded from both ranges. Ranges outside Search Console retention have missing metrics.
+- Set `--dir <directory>` or `FLYBALL_OUTCOMES_DIR` to override `<content dir>/pipeline/outcomes/`. Use the same directory across runs. Collection saves completed batches in `ledger.json` and skips saved windows on retries. If `OUTCOMES_BUSY` persists, confirm the previous process has exited before removing `ledger.lock`.
+- `outcomes report --since YYYY-MM-DD` selects windows collected on or after that Pacific date. The table compares refresh clicks with their own baseline and lists new publications under their respective window lengths. Add `--json` to read the table at `data.markdown` and the underlying metrics in the result arrays.
+
+### Sources and demand estimates
+
+- Both commands read final Web Search data through `FLYBALL_GSC_DIR` (default `~/mcp-gsc`) using its existing Python environment and credentials. Read `next` on `GSC_UNAVAILABLE` before retrying. [Search Console Search Analytics API](https://developers.google.com/webmaster-tools/v1/searchanalytics/query)
+- For optional GA4 counts, set `FLYBALL_GA4_PROPERTY_ID` and use an existing credential with Viewer access to that property and the `analytics.readonly` scope. Supply its file path through `FLYBALL_GA4_CREDENTIALS`, `GOOGLE_APPLICATION_CREDENTIALS`, or the local gcloud application-default credentials file. Collection counts `app_cta_click` and `affiliate_click` by session landing page. With `GA4_UNAVAILABLE`, Search Console results are still saved and GA4 metrics are null. Saved windows are skipped on later runs. [GA4 Data API dimensions and metrics](https://developers.google.com/analytics/devguides/reporting/data/v1/api-schema)
+- `demand` compares two consecutive 28-day page periods and uses 90 days of query evidence. It returns near-page-one and declining pages, the same competing pairs as `overlap --site` for equivalent query/page data, and query demand that needs editorial review. `--plan` adds `alreadyPlanned` and the matching active slots to each refresh candidate.
+- `recoverableClicksEstimate` multiplies recent impressions by the positive CTR gap at the target position. The reference curve and thresholds live in `src/measurement/constants.ts`. Use the estimate for relative prioritisation and check seasonal pages against their comparable season.
