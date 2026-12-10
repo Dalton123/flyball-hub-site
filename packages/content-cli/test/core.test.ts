@@ -28,7 +28,7 @@ test('draft and published revisions both guard promotion',() => {
 });
 test('stage creates only a deterministic draft using the mocked client',async () => {
   const mutations:any[]=[]; const api:Sanity={async query<T>(){return [] as T},async mutate(m){mutations.push(...m);return {ok:true}}};
-  await stage(fixture,false,api); assert.equal(mutations[0].create._id,'drafts.blog-synthetic-example');
+  await stage(fixture,false,api,{noOverlapReceipt:true}); assert.equal(mutations[0].create._id,'drafts.blog-synthetic-example');
   assert.ok(!JSON.stringify(mutations).includes('createOrReplace'));
 });
 test('classifies affiliate tags, search pages and Amazon bot blocks',() => {

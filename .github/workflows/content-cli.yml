@@ -1,0 +1,28 @@
+name: Content CLI
+
+on:
+  pull_request:
+    paths:
+      - 'packages/content-cli/**'
+      - 'pnpm-lock.yaml'
+      - 'pnpm-workspace.yaml'
+      - 'package.json'
+      - '.github/workflows/content-cli.yml'
+
+permissions:
+  contents: read
+
+jobs:
+  check:
+    name: Content CLI typecheck and tests
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: pnpm/action-setup@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+          cache: pnpm
+      - run: pnpm --filter @flyball/content-cli install --frozen-lockfile
+      - run: pnpm --filter @flyball/content-cli check-types
+      - run: pnpm --filter @flyball/content-cli test

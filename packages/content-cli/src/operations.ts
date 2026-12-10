@@ -5,6 +5,7 @@ import { deployStatus, dispatchPublish } from './deploy.js';
 export { deployStatus } from './deploy.js';
 import { marked } from 'marked';
 import { client, findDocument, type Doc, type Sanity } from './sanity.js';
+import { recordStagedOverlap, requireOverlapReceipt, requireStagedOverlap } from './overlap/receipt.js';
 import { makeDocument, readDraft, toMarkdown, validate } from './content.js';
 
 export function publishMutations(draft: Doc, published?: Doc, receipt?: Receipt): Doc[] {
@@ -29,10 +30,12 @@ export function publishMutations(draft: Doc, published?: Doc, receipt?: Receipt)
   return [{patch:{id:draft._id, ifRevisionID:draft._rev, set:{[guardField]:draft[guardField]}}}, publishedMutation, {delete:{id:draft._id}}];
 }
 export class StageSpecError extends Error { code = 'STAGE_REFRESH_SPEC'; next = 'Use refresh <file> for a draft with sanity_id, target_slug or fields.'; }
-export async function stage(file:string, dry:boolean, api?:Sanity) {
-  const {data, content} = readDraft(file);
+type OverlapOptions = { receipt?:string; noOverlapReceipt?:boolean };
+export async function stage(file:string, dry:boolean, api?:Sanity, options:OverlapOptions = {}) {
+  const {data, content, contentHash} = readDraft(file);
   // A refresh or change spec validates in partial mode, so it must never become a new document.
   if (data.sanity_id || data.target_slug || data.fields !== undefined) throw new StageSpecError('stage creates new posts only; this file is a refresh or change spec');
+  const overlapReceipt = requireOverlapReceipt(contentHash,options.receipt,options.noOverlapReceipt);
   const report = await validate(data, content, api || {query: (...args) => client().query(...args), mutate: (...args) => client().mutate(...args)});
   if (!report.valid) throw new Error(`Validation failed: ${report.issues.filter(i => i.severity === 'ERROR').map(i => i.message).join('; ')}`);
   const doc = makeDocument(data, content); doc._id = `drafts.${doc._id}`;
@@ -43,15 +46,17 @@ export async function stage(file:string, dry:boolean, api?:Sanity) {
   const existing = conflicts.find(d => d._id === doc._id);
   if (existing && !existing._rev) throw new Error('Existing draft revision required');
   const mutation = existing ? {patch:{id:doc._id,ifRevisionID:existing._rev,set:Object.fromEntries(Object.entries(doc).filter(([k]) => !k.startsWith('_'))),unset:Object.keys(existing).filter(k => !k.startsWith('_') && !(k in doc))}} : {create:doc};
+  if (overlapReceipt) recordStagedOverlap(doc,contentHash,options.receipt);
   return {dryRun:false, result:await api.mutate([mutation])};
 }
-export async function publish(slug:string, dry:boolean, file?:string, api?:Sanity) {
+export async function publish(slug:string, dry:boolean, file?:string, api?:Sanity, options:OverlapOptions = {}) {
   if (file && !dry) throw new Error('--file is only supported with --dry-run');
   if (file) { const {data,content} = readDraft(file); const doc = makeDocument(data,content); if (![doc.slug.current, doc.slug.current.split('/').pop()].includes(slug)) throw new Error('Fixture slug does not match'); return {dryRun:true, document:doc, mutation:'Would promote a staged draft using its fetched revision; no draft was read or changed'}; }
   api ||= client(); const draft = await findDocument(api, slug, true);
   const published = await api.query<Doc | null>('*[_id == $id][0]', {id:draft._id.slice(7)});
   const receipt = receiptForDocument(draft._id.slice(7), draft.slug?.current || slug);
   const draftStatus = receipt ? (draftHash(draft) === receipt.draftHash ? 'matches receipt' : 'changed since receipt; review Studio edits') : 'no refresh receipt';
+  if (!published) requireStagedOverlap(draft,options.receipt,options.noOverlapReceipt);
   const mutations = publishMutations(draft, published || undefined, receipt);
   if (dry) return {dryRun:true, draftStatus, mutations};
   if (receipt) console.error(`Refresh draft: ${draftStatus}`);
@@ -191,4 +196,6 @@ export async function diff(file:string,api:Sanity = client()) {
   const localBody=toMarkdown(local.richText), liveBody=toMarkdown(live.richText);
   return {id:live._id,fields,body:{changed:localBody!==liveBody,local:localBody,live:liveBody}};
 }
-export async function validateFile(file:string,api:Sanity = client()) { const {data,content}=readDraft(file); return validate(data,content,api); }
+export async function validateFile(file:string,api?:Sanity, draft = readDraft(file)) {
+  return validate(draft.data,draft.content,api || {query:(...args) => client().query(...args),mutate:(...args) => client().mutate(...args)});
+}
