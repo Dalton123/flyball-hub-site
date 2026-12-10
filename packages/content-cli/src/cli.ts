@@ -80,7 +80,7 @@ const help = [
 ].map(([command,purpose,arguments_,sideEffects])=>{
   const overlapCodes = command === 'overlap'
     ? ['INTENT_OVERLAP','INTENT_OVERLAP_REVIEW','LINK_SUGGESTED','OVERLAP_GSC_REQUIRED','OVERLAP_GSC_UNAVAILABLE','OVERLAP_JEV_FAILED']
-    : ['validate','stage','publish'].includes(command) ? ['OVERLAP_RECEIPT_REQUIRED','INTENT_OVERLAP',...(command === 'validate' ? [] : ['OVERLAP_BYPASS_DENIED'])] : [];
+    : ['validate','stage','publish'].includes(command) ? ['OVERLAP_RECEIPT_REQUIRED','OVERLAP_RECEIPT_INVALID','INTENT_OVERLAP',...(command === 'validate' ? [] : ['OVERLAP_BYPASS_DENIED'])] : [];
   const pageCodes: (keyof typeof pageInsertFixes)[] = command === 'refresh'
     ? ['PAGE_INSERT_INVALID','PAGE_INSERT_ANCHORS','PAGE_INSERT_REVISION_CONFLICT']
     : command === 'publish' ? ['PAGE_INSERT_REVISION_CONFLICT','PAGE_INSERT_RECEIPT_REQUIRED']

@@ -272,11 +272,27 @@ test('a block with the same title but different content is not treated as applie
   assert.ok('mutations' in plan && plan.mutations);
   await api.mutate(plan.mutations);
   rmSync(receiptPath('local-clubs'));
-  const faq = state.live.pageBuilder[2];
-  faq.richText[1].children[0].text = 'Edited by hand.';
-  const attempted = state.attempted;
-  await assert.rejects(refresh(file,false,api),{code:'PAGE_INSERT_ANCHORS',message:/different content/});
-  assert.equal(state.attempted,attempted);
+  const applied = structuredClone(state.live);
+  const edits: [string,(faq: Doc) => void][] = [
+    ['text', faq => { faq.richText[1].children[0].text = 'Edited by hand.'; }],
+    ['link destination', faq => { faq.richText[1].markDefs = [{_key:'l1',_type:'customLink',href:'https://example.com/a'}]; faq.richText[1].children[0].marks = ['l1']; }],
+    ['table cell', faq => { faq.richText.push({_key:'t1',_type:'table',rows:[{_key:'r1',_type:'tableRow',cells:['Edited']}]}); }],
+  ];
+  for (const [label,edit] of edits) {
+    state.live = structuredClone(applied);
+    edit(state.live.pageBuilder[2]);
+    const attempted = state.attempted;
+    await assert.rejects(refresh(file,false,api),{code:'PAGE_INSERT_ANCHORS',message:/different content/},label);
+    assert.equal(state.attempted,attempted,label);
+  }
+  // Regenerated keys and split spans are not a content change.
+  state.live = structuredClone(applied);
+  const block = state.live.pageBuilder[2].richText[1];
+  block._key = 'regenerated';
+  const [span] = block.children;
+  block.children = [{...span,_key:'a',text:span.text.slice(0,3)},{...span,_key:'b',text:span.text.slice(3)},{...span,_key:'c',text:''}];
+  const rerun = await refresh(file,false,api);
+  assert.equal(rerun.status,'already_applied');
 });
 
 test('a nested block survives a JSON round trip and the receipt hash still matches', async t => {
@@ -296,4 +312,3 @@ test('a nested block survives a JSON round trip and the receipt hash still match
   assert.deepEqual(intro,live.pageBuilder[1]);
   assert.equal(state.attempted,1);
 });
-

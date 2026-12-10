@@ -41,11 +41,30 @@ export function parsePageInserts(value: unknown): Insert[] {
   });
 }
 
-// Text-level signature of rich text: style, list and visible text, ignoring _key and mark ids.
-const richTextSignature = (blocks: unknown) => JSON.stringify((Array.isArray(blocks) ? blocks : []).map((block: Doc) => [
-  block?.style ?? 'normal', block?.listItem ?? null, block?.level ?? null,
-  (Array.isArray(block?.children) ? block.children : []).map((span: Doc) => span?.text ?? '').join(''),
-]));
+// Canonical form of rich text for the already_applied check. Drops generated _keys,
+// resolves link mark ids to their markDefs, merges adjacent spans with the same marks
+// and sorts object keys, so only a real change to text, links, tables or styles differs.
+function canonical(value: unknown): unknown {
+  if (Array.isArray(value)) return value.map(canonical);
+  if (!value || typeof value !== 'object') return value;
+  const doc = value as Doc;
+  if (doc._type === 'block' && Array.isArray(doc.children)) {
+    const defs = new Map((Array.isArray(doc.markDefs) ? doc.markDefs : []).map((def: Doc) => [def._key, canonical(def)]));
+    const spans: {text: string; marks: string}[] = [];
+    for (const span of doc.children as Doc[]) {
+      const text = typeof span?.text === 'string' ? span.text : '';
+      const marks = JSON.stringify((Array.isArray(span?.marks) ? span.marks : []).map((mark: string) => defs.get(mark) ?? mark));
+      if (!text) continue;
+      const last = spans[spans.length - 1];
+      if (last?.marks === marks) last.text += text;
+      else spans.push({text, marks});
+    }
+    const {children: _children, markDefs: _markDefs, ...rest} = doc;
+    return {...(canonical(rest) as Doc), children: spans};
+  }
+  return Object.fromEntries(Object.keys(doc).filter(key => key !== '_key').sort().map(key => [key, canonical(doc[key])]));
+}
+const richTextSignature = (blocks: unknown) => JSON.stringify(canonical(Array.isArray(blocks) ? blocks : []));
 
 export function planPageInserts(live: Doc, inserts: Insert[]) {
   if (live._type !== 'page') throw new PageInsertError('PAGE_INSERT_INVALID', 'insert targets must be page documents');

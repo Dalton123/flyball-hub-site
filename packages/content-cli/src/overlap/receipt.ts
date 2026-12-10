@@ -22,11 +22,14 @@ export const receiptDir = () => join(contentDir(), 'pipeline/overlap-receipts');
 export const overlapReceiptPath = (hash: string, dir = receiptDir()) => join(dir, `${hash}.json`);
 
 function readJson(file: string): unknown {
-  try { return JSON.parse(readFileSync(file, 'utf8')); }
+  let text: string;
+  try { text = readFileSync(file, 'utf8'); }
   catch (error) {
     if ((error as NodeJS.ErrnoException).code === 'ENOENT') return undefined;
     throw error;
   }
+  try { return JSON.parse(text); }
+  catch { throw new OverlapError('OVERLAP_RECEIPT_INVALID', `Overlap receipt is not valid JSON: ${file}`); }
 }
 
 function writeAtomically(file: string, value: unknown, replace = false) {
@@ -52,7 +55,7 @@ export function loadOverlapReceipt(hash: string, dir?: string): OverlapReceipt |
       !/^[a-f0-9]{64}$/.test(receipt.rivalFingerprint) ||
       typeof receipt.gsc?.available !== 'boolean' || !Array.isArray(receipt.judgements) ||
       receipt.judgements.some(j => typeof j?.model !== 'string' || typeof j.rival?.id !== 'string' || !j.answers)) {
-    throw new Error('Invalid overlap receipt');
+    throw new OverlapError('OVERLAP_RECEIPT_INVALID', `Invalid overlap receipt: ${overlapReceiptPath(hash,dir)}`);
   }
   const age = Date.now() - checkedAt;
   if (!receipt.gsc.available || age < 0 || age > maxAgeMs) return undefined;
@@ -75,10 +78,17 @@ export function removeOverlapReceipt(hash: string, dir?: string) {
   catch (error) { if ((error as NodeJS.ErrnoException).code !== 'ENOENT') throw error; }
 }
 
-// Keeps a receipt that is still valid; removes one that has expired or lacks query/page evidence.
-export function removeExpiredOverlapReceipt(hash: string, dir?: string) {
+// Used when query/page evidence is unavailable. Keeps a receipt that is still valid and
+// agrees with the fresh check; removes one that has expired, is corrupt, or that the
+// fresh check contradicts (it found an overlap the receipt did not record).
+export function pruneOverlapReceiptWithoutGsc(hash: string, freshBlocks: boolean, dir?: string) {
   if (!existsSync(overlapReceiptPath(hash,dir))) return;
-  if (!loadOverlapReceipt(hash,dir)) removeOverlapReceipt(hash,dir);
+  let current: OverlapReceipt | undefined;
+  try { current = loadOverlapReceipt(hash,dir); }
+  catch (error) {
+    if (!(error instanceof OverlapError && error.code === 'OVERLAP_RECEIPT_INVALID')) throw error;
+  }
+  if (!current || freshBlocks) removeOverlapReceipt(hash,dir);
 }
 
 export function requireOverlapReceipt(hash: string, dir?: string, allowMissing = false) {

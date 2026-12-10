@@ -7,6 +7,7 @@ export const overlapFixes = {
   INTENT_OVERLAP_REVIEW: 'Give each page a distinct angle and add links in both directions. Ask for an editorial decision if the angles still overlap.',
   LINK_SUGGESTED: 'Add links in both directions.',
   OVERLAP_RECEIPT_REQUIRED: 'Run overlap <file> using the same receipt directory, then retry.',
+  OVERLAP_RECEIPT_INVALID: 'Delete the receipt file named in the message, then run overlap <file> again.',
   OVERLAP_GSC_UNAVAILABLE: 'Run audit first to cache Search Console query/page rows, then rerun overlap.',
   OVERLAP_JEV_FAILED: 'Check the Jev response or service configuration, then rerun overlap.',
   OVERLAP_BYPASS_DENIED: 'Run overlap <file> to obtain a valid receipt.',
