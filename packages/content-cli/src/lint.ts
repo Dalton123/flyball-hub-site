@@ -10,6 +10,8 @@ const TITLE_MAX = 75; // squirrel core/meta-title
 const DESCRIPTION_RANGE = [70, 160]; // squirrel core/meta-description
 const DENSITY_MAX = 0.03; // squirrel content/keyword-stuffing flagged 3.3% and up
 const ANSWER_WORDS_MAX = 60;
+// Mirror the editorial list in the content vault so validation works without it.
+const AI_WORDS = /\b(?:delve|crucial|comprehensive|leverage|robust|utilize|facilitate|enhance|streamline|pivotal|in conclusion|it['’]s important to note|whether you['’]re a beginner or expert|in today['’]s fast-paced world|let['’]s dive in|without further ado)\b/gi;
 
 const STOP = new Set(`a about above after again all also am an and any are as at be because been before being below between both but by can could did do does doing down during each even every few for from further get gets had has have having he her here hers him his how i if in into is it its itself just let like make many may me might more most much must my no nor not now of off on once one only or other our out over own per same she should so some such than that the their them then there these they this those through to too under until up us very was way we well were what when where which while who why will with would yes you your yours dont don't it's you're they're`.split(/\s+/));
 
@@ -65,6 +67,8 @@ export function lintContent(data: Data, body: string, warn: Warn): void {
 
   // i18n/locale-mixing
   const prose = clean.replace(/\]\([^)]*\)/g, ']').replace(/`[^`]*`/g, '');
+  const aiWords = new Set(`${title}\n${desc}\n${prose}`.match(AI_WORDS)?.map(word => word.toLowerCase()));
+  if (aiWords.size) warn('AI_WORDS', `Review wording on the AI-word list: ${[...aiWords].join(', ')}`);
   const us = US_SPELLINGS.flatMap(([re, uk]) => [...prose.matchAll(re)].map(m => `${m[0]} (UK: ${uk})`));
   if (us.length) warn('UK_SPELLING', `US spellings: ${[...new Set(us)].slice(0, 8).join(', ')}`);
 

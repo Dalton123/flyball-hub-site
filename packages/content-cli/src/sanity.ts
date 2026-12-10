@@ -5,6 +5,9 @@ import { join } from 'node:path';
 const base = 'https://5dgblz32.api.sanity.io/v2023-01-01/data';
 export type Doc = Record<string, any>;
 export interface Sanity { query<T>(groq: string, params?: Record<string, unknown>, drafts?: boolean): Promise<T>; mutate(mutations: unknown[]): Promise<unknown> }
+export class SanityMutationError extends Error {
+  constructor(public status: number, detail: string) { super(`Sanity mutation failed: HTTP ${status}: ${detail}`); }
+}
 const token = () => process.env.SANITY_API_WRITE_TOKEN || process.env.SANITY_API_READ_TOKEN || readFileSync(join(homedir(), '.config/sanity/token'), 'utf8').trim();
 export type Upload = (bytes: Uint8Array, contentType: string, filename: string) => Promise<string>;
 // Uploads an image to the Sanity asset store and returns its asset ID. Identical bytes return the existing asset.
@@ -28,7 +31,7 @@ export function client(): Sanity {
     },
     async mutate(mutations) {
       const res = await fetch(`${base}/mutate/production?returnDocuments=true`, { method: 'POST', headers, body: JSON.stringify({mutations}), signal: AbortSignal.timeout(20000) });
-      if (!res.ok) throw new Error(`Sanity mutation failed: HTTP ${res.status}: ${await res.text()}`);
+      if (!res.ok) throw new SanityMutationError(res.status, await res.text());
       return res.json();
     },
   };

@@ -5,7 +5,7 @@ import type { Sanity } from '../sanity.js';
 import { decide, overlapFixes, OverlapError, type Judgement, type Notice } from './decisions.js';
 import { loadQueryCache, siteUrls } from './gsc.js';
 import { fingerprintRivals, jevExcerpt, jevSharedQueries, livePages, planSlots, retrieve, sitePairs, topic } from './retrieval.js';
-import { invalidateOverlapReceipt, loadOverlapReceipt, overlapReceiptPath, saveOverlapReceipt } from './receipt.js';
+import { invalidateOverlapReceipt, loadOverlapReceipt, overlapReceiptPath, removeOverlapReceipt, retireOverlapReceiptWithoutGsc, saveOverlapReceipt } from './receipt.js';
 
 type Inputs = {file?:string; title?:string; query?:string; gsc?:string; plan?:string; receipt?:string; site?:boolean};
 
@@ -26,6 +26,7 @@ export async function overlap(input: Inputs, deps: {api?:Pick<Sanity,'query'>; a
   const hash = draft?.contentHash;
   const cache = loadQueryCache(input.gsc);
   const gsc = {file:cache.file, available:cache.available};
+  if (hash && !gsc.available) retireOverlapReceiptWithoutGsc(hash, input.receipt);
   const pages = await livePages(deps.api);
   const target = pages.find(page => page.id === candidate.targetId || page.path === candidate.targetPath);
   if (target && !draft?.data.title && !draft?.data.name) {
@@ -36,7 +37,15 @@ export async function overlap(input: Inputs, deps: {api?:Pick<Sanity,'query'>; a
   }
   const rivals = retrieve(candidate, pages, cache.rows, planSlots(input.plan));
   const rivalFingerprint = fingerprintRivals(rivals);
-  const previous = hash && gsc.available ? loadOverlapReceipt(hash,input.receipt) : undefined;
+  let previous: ReturnType<typeof loadOverlapReceipt>;
+  if (hash && gsc.available) {
+    // A corrupt receipt is discarded here: this run re-checks every rival and writes a new one.
+    try { previous = loadOverlapReceipt(hash,input.receipt); }
+    catch (error) {
+      if (!(error instanceof OverlapError && error.code === 'OVERLAP_RECEIPT_INVALID')) throw error;
+      removeOverlapReceipt(hash,input.receipt);
+    }
+  }
   const cached = previous?.rivalFingerprint === rivalFingerprint ? previous : undefined;
   const judgements: Judgement[] = cached?.judgements ?? [];
   if (!cached) {
