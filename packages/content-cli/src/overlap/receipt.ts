@@ -67,6 +67,10 @@ export function saveOverlapReceipt(receipt: OverlapReceipt, dir?: string) {
 export function invalidateOverlapReceipt(hash: string, stale: OverlapReceipt, dir?: string) {
   const current = loadOverlapReceipt(hash,dir);
   if (current?.rivalFingerprint !== stale.rivalFingerprint || current.checkedAt !== stale.checkedAt) return;
+  removeOverlapReceipt(hash, dir);
+}
+
+export function removeOverlapReceipt(hash: string, dir?: string) {
   try { unlinkSync(overlapReceiptPath(hash,dir)); }
   catch (error) { if ((error as NodeJS.ErrnoException).code !== 'ENOENT') throw error; }
 }
