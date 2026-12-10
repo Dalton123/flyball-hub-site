@@ -1,4 +1,4 @@
-import { join, resolve } from 'node:path';
+import { isAbsolute, join, relative, resolve } from 'node:path';
 import matter from 'gray-matter';
 import { aggregatePageRows, contentDir, readSearchRows, type SearchReader } from '../overlap/gsc.js';
 import { pathFor } from '../overlap/retrieval.js';
@@ -22,7 +22,10 @@ type Dependencies = {api?: Pick<Sanity, 'query'>; readGsc?: SearchReader; now?: 
 function draftTarget(draft: string | undefined) {
   if (!draft) return {};
   try {
-    const {data} = matter.read(resolve(contentDir(), draft), {engines:{javascript:() => ({})}});
+    const target = resolve(contentDir(), draft);
+    const inside = relative(contentDir(), target);
+    if (!inside || inside.startsWith('..') || isAbsolute(inside)) return {};
+    const {data} = matter.read(target, {engines:{javascript:() => ({})}});
     const text = (value: unknown) => typeof value === 'string' ? value.trim() || undefined : undefined;
     return {id:text(data.sanity_id), slug:text(data.target_slug) ?? text(data.slug)};
   } catch {
@@ -76,8 +79,14 @@ async function discover(options: CommonOptions, today: string, since: string, kn
       return publication.date === slotDate;
     })) continue;
     if (!page || !slotDate || !earliest || !latest || !updated || updated < earliest || updated > latest || updated > today) {
-      if (slotDate && [...known.values()].some(publication =>
-        publication.type === 'refresh' && publication.date === slotDate && (!page || publication.path === page.path))) continue;
+      // Without a page, only a registration at the slot's own publish time counts, so a
+      // different refresh on the same date can't hide this one.
+      if (slotDate && [...known.values()].some(publication => {
+        if (publication.type !== 'refresh') return false;
+        if (page) return publication.path === page.path && publication.date === slotDate;
+        const registered = Date.parse(publication.publishedAt ?? '');
+        return Number.isFinite(slotTimestamp) && Number.isFinite(registered) && Math.abs(slotTimestamp - registered) <= 60 * 60 * 1000;
+      })) continue;
       unmatchedRefreshes.push(planSlotLabel(slot));
       continue;
     }

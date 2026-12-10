@@ -155,23 +155,48 @@ test('published refreshes can resolve relative draft slugs and Sanity IDs', asyn
   assert.deepEqual(result.notices.map(notice => notice.code), ['OUTCOMES_REFRESH_UNMATCHED']);
 });
 
-test('a refresh registered for the slot date suppresses a warning when the draft is missing', async t => {
+test('a refresh registered at the slot publish time suppresses a warning when the draft is missing', async t => {
   const dir = workspace(t);
   const plan = join(dir, 'plan.json');
   writeFileSync(plan, JSON.stringify({slots:[
-    {status:'published', type:'refresh', date:'2026-11-01', draft:'drafts/missing.md'},
+    {status:'published', type:'refresh', date:'2026-11-01', published_at:'2026-11-01T06:30:00Z', draft:'drafts/missing.md'},
+    {status:'published', type:'refresh', date:'2026-11-01', published_at:'2026-11-01T09:30:00Z', draft:'drafts/also-missing.md', title:'Same-day unregistered refresh'},
     {status:'published', type:'refresh', date:'2026-11-02', title:'Unregistered refresh'},
   ]}));
   writeFileSync(join(dir, 'ledger.json'), JSON.stringify({
     version:1, startedOn:'2026-11-01', collected:[],
-    publications:[{id:'registered-refresh', path:examplePath, date:'2026-11-01', type:'refresh'}],
+    publications:[{id:'registered-refresh', path:examplePath, date:'2026-11-01', type:'refresh', publishedAt:'2026-11-01T06:10:00Z'}],
   }));
   const result = await outcomes({action:'due', dir, plan}, {
     api:publishedDocs({...guide, publishedAt:undefined, _updatedAt:'2026-11-10T14:00:00Z'}),
     now:new Date('2026-11-11T14:00:00Z'),
   });
-  assert.deepEqual(result.data.unmatchedRefreshes, ['Unregistered refresh']);
+  // Another refresh on the same date doesn't hide a slot that was never registered.
+  assert.deepEqual(result.data.unmatchedRefreshes, ['Same-day unregistered refresh','Unregistered refresh']);
   assert.equal(result.data.registered, 1);
+});
+
+test('a draft path outside the content folder is not read', async t => {
+  const dir = workspace(t);
+  const content = join(dir, 'content');
+  mkdirSync(join(content, 'pipeline'), {recursive:true});
+  writeFileSync(join(dir, 'outside.md'), '---\nslug: example-guide\n---\n');
+  const previousContentDir = process.env.FLYBALL_CONTENT_DIR;
+  process.env.FLYBALL_CONTENT_DIR = content;
+  t.after(() => {
+    if (previousContentDir === undefined) delete process.env.FLYBALL_CONTENT_DIR;
+    else process.env.FLYBALL_CONTENT_DIR = previousContentDir;
+  });
+  const plan = join(content, 'pipeline', 'plan.json');
+  writeFileSync(plan, JSON.stringify({slots:[
+    {status:'published', type:'refresh', date:'2026-11-01', draft:'../outside.md', title:'Outside draft'},
+    {status:'published', type:'refresh', date:'2026-11-01', draft:join(dir, 'outside.md'), title:'Absolute draft'},
+  ]}));
+  const result = await outcomes({action:'due', dir, plan, backfill}, {
+    api:publishedDocs({...guide, publishedAt:undefined, _updatedAt:'2026-11-01T14:00:00Z'}),
+    now:new Date('2026-11-11T14:00:00Z'),
+  });
+  assert.deepEqual(result.data.unmatchedRefreshes, ['Outside draft','Absolute draft']);
 });
 
 test('demand ranks a position-12 opportunity above a position-40 decline and marks the planned refresh', async t => {
@@ -523,6 +548,20 @@ test('two contenders for one stale lock allow only one callback and save', async
   assert.equal(failures[0].reason.code, 'OUTCOMES_BUSY');
   assert.equal(entered.length, 1);
   assert.equal(readLedger(ledgerFile).publications[0].id, entered[0]);
+});
+
+test('a save refuses to overwrite a ledger changed on disk by another machine', async t => {
+  const dir = workspace(t);
+  const ledgerFile = join(dir, 'ledger.json');
+  const original: Ledger = {version:1, startedOn:'2026-11-01', publications:[], collected:[]};
+  const synced: Ledger = {...original, startedOn:'2026-10-01'};
+  await assert.rejects(withLedgerLock(dir, async save => {
+    save(original);
+    // A Syncthing copy from another machine lands while this run holds the local lock.
+    writeFileSync(ledgerFile, JSON.stringify(synced));
+    save({...original, startedOn:'2026-11-02'});
+  }), {code:'OUTCOMES_BUSY', message:/changed on disk/});
+  assert.deepEqual(readLedger(ledgerFile), synced);
 });
 
 test('a second checkpoint refuses to save when the ledger lock token has changed', async t => {

@@ -199,11 +199,23 @@ export async function withLedgerLock<T>(dir: string, run: (save: (ledger: Ledger
     return current !== null && parseLock(current)?.token === token;
   };
   if (!ownsLock()) throw busy();
+  // The lock only excludes processes on this machine. If the folder is synced, a write
+  // from another machine can arrive while we hold it: refuse to overwrite one.
+  const ledgerFile = join(dir, 'ledger.json');
+  const ledgerHash = () => {
+    try { return createHash('sha256').update(readFileSync(ledgerFile)).digest('hex'); }
+    catch (error) { if ((error as NodeJS.ErrnoException).code === 'ENOENT') return 'absent'; throw error; }
+  };
+  let knownHash = ledgerHash();
   try {
     return await run(ledger => {
       if (!updateLock(dir, contents, () => {
         if (!ownsLock()) throw busy();
-        writeLedger(join(dir, 'ledger.json'), ledger);
+        if (ledgerHash() !== knownHash) {
+          throw new MeasurementError('OUTCOMES_BUSY', 'The outcomes ledger changed on disk while this run held the lock, probably from another machine.');
+        }
+        writeLedger(ledgerFile, ledger);
+        knownHash = ledgerHash();
       })) throw busy();
     });
   } finally {
