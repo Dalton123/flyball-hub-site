@@ -115,7 +115,7 @@ export async function useImage(file: string, source: string, opts: { alt: string
   keepStored();
   if (!credit && !PEXELS_PAGE.test(source)) throw new ImageSafetyError('Give --credit for the image');
 
-  const image = await resolveImage(assetRef || source, request, undefined, !candidate);
+  const image = await resolveImage(assetRef || source, request, undefined, !candidate || needsLicensedHost);
   credit ||= text(image.credit);
   if (!credit || UNCONFIRMED.test(credit)) throw new ImageSafetyError('Give a credit confirming the image can be used');
   api ??= client();
@@ -130,9 +130,14 @@ export async function useImage(file: string, source: string, opts: { alt: string
   if (opts.dryRun) return { file, source, alt, credit, wouldUpload: !image.assetId, assetId: image.assetId || null };
   const assetId = image.assetId || await upload(image.bytes!, image.contentType!, image.filename!);
   const set: Record<string, unknown> = { altText: alt };
-  if (!storedCredit) set.creditLine = credit;
   if (image.sourceUrl) set.source = { name: new URL(image.sourceUrl).hostname.replace(/^www\./, ''), url: image.sourceUrl };
-  await api.mutate([{ patch: { id: assetId, set } }]);
+  // setIfMissing: a credit stored by anyone, even after the lookup above, is never overwritten.
+  await api.mutate([{ patch: { id: assetId, set, setIfMissing: { creditLine: credit } } }]);
+  const saved = text((await api.query<Asset | null>(`*[_type == "sanity.imageAsset" && _id == $id][0]{creditLine}`, {id:assetId}))?.creditLine);
+  if (saved && saved !== credit) {
+    if (requestedCredit && requestedCredit !== saved) throw new ImageSafetyError('--credit must match the asset\'s stored credit');
+    credit = saved;
+  }
   draft.data.image = { asset: { _ref: assetId }, alt };
   draft.data.image_credit = credit;
   writeFileSync(file, matter.stringify(draft.content, draft.data));

@@ -152,3 +152,29 @@ test('an upload that Sanity deduplicates keeps the existing asset\'s credit', as
   assert.equal(result.credit, 'Jo / Pexels');
   assert.equal(mutations[0].patch.set.creditLine, undefined);
 });
+test('a Pexels-credit-only candidate is refused when the download redirects off-site', async t => {
+  const previousKey = process.env.PEXELS_API_KEY; process.env.PEXELS_API_KEY = 'test-key';
+  t.after(() => { if (previousKey === undefined) delete process.env.PEXELS_API_KEY; else process.env.PEXELS_API_KEY = previousKey; });
+  const file = draft(t, [{url:photo, alt:'Dog by a tree', credit:'Jo / Pexels'}]);
+  const redirecting: typeof fetch = async url => {
+    if (String(url).startsWith('https://api.pexels.com/')) return new Response(JSON.stringify({src:{large2x:direct}, photographer:'Jo'}), {status:200});
+    const res = new Response(new Uint8Array([1]), {status:200, headers:{'content-type':'image/jpeg'}});
+    Object.defineProperty(res, 'url', {value:'https://cdn.example.net/x.jpg'});
+    return res;
+  };
+  await assert.rejects(useImage(file, photo, {alt:'A dog by a tree', dryRun:true}, apiWith([]), redirecting, rejectUpload), /outside the licensed source/);
+});
+test('a credit saved by someone else after the lookup is kept, not overwritten', async t => {
+  const previousKey = process.env.PEXELS_API_KEY; process.env.PEXELS_API_KEY = 'test-key';
+  t.after(() => { if (previousKey === undefined) delete process.env.PEXELS_API_KEY; else process.env.PEXELS_API_KEY = previousKey; });
+  const file = draft(t);
+  const mutations: any[] = []; let patched = false;
+  const api: Sanity = {
+    query: async <T>(groq: string) => (groq.includes('sha1hash') ? [] : patched ? {creditLine:'Raced / Pexels'} : null) as T,
+    mutate: async changes => { patched = true; mutations.push(...changes); return {}; },
+  };
+  const result = await useImage(file, photo, {alt:'A dog by a tree'}, api, pexelsFetch, async () => assetId);
+  assert.equal(mutations[0].patch.set.creditLine, undefined);
+  assert.ok(mutations[0].patch.setIfMissing.creditLine);
+  assert.equal(result.credit, 'Raced / Pexels');
+});
