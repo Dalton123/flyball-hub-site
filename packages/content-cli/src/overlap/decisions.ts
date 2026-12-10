@@ -7,6 +7,9 @@ export const overlapFixes = {
   INTENT_OVERLAP_REVIEW: 'Give each page a distinct angle and add links in both directions. Ask for an editorial decision if the angles still overlap.',
   LINK_SUGGESTED: 'Add links in both directions.',
   OVERLAP_RECEIPT_REQUIRED: 'Run overlap <file> using the same receipt directory, then retry.',
+  OVERLAP_GSC_UNAVAILABLE: 'Run audit first to cache Search Console query/page rows, then rerun overlap.',
+  OVERLAP_JEV_FAILED: 'Check the Jev response or service configuration, then rerun overlap.',
+  OVERLAP_BYPASS_DENIED: 'Run overlap <file> to obtain a valid receipt.',
   OVERLAP_GSC_REQUIRED: 'Run audit to cache query/page rows or pass --gsc <file> with those rows.',
   POSSIBLE_OVERLAP: 'Run overlap <file> and review the rival evidence.',
 } as const;
@@ -21,14 +24,17 @@ export function decide({rival, answers}: Judgement): Notice | undefined {
   if (choice?.type !== 'choice' || typeof choice.choice !== 'string' || !Object.hasOwn(relationshipCriteria, choice.choice) ||
       oneResult?.type !== 'noul' || typeof oneResult.noul !== 'number') throw new Error('Invalid Jev overlap answers');
   const relationship = choice.choice as Relationship;
+  const probabilities = Object.keys(relationshipCriteria).map(option => choice.probabilities?.[option]);
   const probability = choice.probabilities?.[relationship];
-  if (typeof probability !== 'number') throw new Error('Missing Jev relationship probability');
+  if (typeof probability !== 'number' || probabilities.some(value =>
+      typeof value !== 'number' || !Number.isFinite(value) || value < 0 || value > probability || value > 1)) {
+    throw new Error('Invalid Jev relationship probabilities');
+  }
   const choiceVerdict = verdict(probability);
-  const oneResultVerdict = verdict(oneResult.noul);
+  verdict(oneResult.noul);
   const code: Code | undefined =
-    relationship === 'same_intent' && choiceVerdict === 'yes' && oneResultVerdict === 'yes' ? 'INTENT_OVERLAP'
-    : relationship === 'overlapping' || relationship === 'same_intent' || choiceVerdict !== 'yes' ||
-      oneResultVerdict !== 'no' ? 'INTENT_OVERLAP_REVIEW'
+    relationship === 'same_intent' && choiceVerdict === 'yes' ? 'INTENT_OVERLAP'
+    : relationship === 'overlapping' || relationship === 'same_intent' || choiceVerdict !== 'yes' ? 'INTENT_OVERLAP_REVIEW'
     : relationship === 'complementary' ? 'LINK_SUGGESTED'
     : undefined;
   if (!code) return undefined;

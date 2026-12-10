@@ -1,5 +1,5 @@
 import { randomUUID } from 'node:crypto';
-import { linkSync, mkdirSync, readFileSync, unlinkSync, writeFileSync } from 'node:fs';
+import { existsSync, linkSync, mkdirSync, readFileSync, renameSync, unlinkSync, writeFileSync } from 'node:fs';
 import { dirname, join } from 'node:path';
 import { draftHash } from '../receipt.js';
 import type { Doc } from '../sanity.js';
@@ -7,12 +7,16 @@ import { decide, OverlapError, type Judgement } from './decisions.js';
 import { contentDir } from './gsc.js';
 
 export type OverlapReceipt = {
-  version: 1;
+  version: 2;
+  checkedAt: string;
+  rivalFingerprint: string;
   contentHash: string;
   model: string;
   judgements: Judgement[];
   gsc: {file?: string; available: boolean};
 };
+
+const maxAgeMs = 7 * 24 * 60 * 60 * 1000;
 
 export const receiptDir = () => join(contentDir(), 'pipeline/overlap-receipts');
 export const overlapReceiptPath = (hash: string, dir = receiptDir()) => join(dir, `${hash}.json`);
@@ -25,40 +29,53 @@ function readJson(file: string): unknown {
   }
 }
 
-function writeOnce(file: string, value: unknown) {
+function writeAtomically(file: string, value: unknown, replace = false) {
   mkdirSync(dirname(file), {recursive:true});
   const temp = `${file}.${randomUUID()}.tmp`;
   writeFileSync(temp, JSON.stringify(value, null, 2) + '\n', {flag:'wx',mode:0o600});
   try {
-    linkSync(temp, file);
+    if (replace) renameSync(temp, file);
+    else linkSync(temp, file);
   } catch (error) {
-    if ((error as NodeJS.ErrnoException).code !== 'EEXIST') throw error;
+    if (replace || (error as NodeJS.ErrnoException).code !== 'EEXIST') throw error;
   } finally {
-    unlinkSync(temp);
+    if (!replace || existsSync(temp)) unlinkSync(temp);
   }
 }
 
 export function loadOverlapReceipt(hash: string, dir?: string): OverlapReceipt | undefined {
-  const receipt = readJson(overlapReceiptPath(hash,dir)) as Partial<OverlapReceipt> | undefined;
-  if (receipt === undefined) return undefined;
-  if (receipt?.version !== 1 || receipt.contentHash !== hash || typeof receipt.model !== 'string' ||
+  const receipt = readJson(overlapReceiptPath(hash,dir)) as (Omit<Partial<OverlapReceipt>,'version'> & {version?:number}) | undefined;
+  if (receipt === undefined || receipt?.version === 1) return undefined;
+  const checkedAt = typeof receipt?.checkedAt === 'string' ? Date.parse(receipt.checkedAt) : NaN;
+  if (receipt?.version !== 2 || receipt.contentHash !== hash || typeof receipt.model !== 'string' ||
+      !Number.isFinite(checkedAt) || typeof receipt.rivalFingerprint !== 'string' ||
+      !/^[a-f0-9]{64}$/.test(receipt.rivalFingerprint) ||
       typeof receipt.gsc?.available !== 'boolean' || !Array.isArray(receipt.judgements) ||
       receipt.judgements.some(j => typeof j?.model !== 'string' || typeof j.rival?.id !== 'string' || !j.answers)) {
     throw new Error('Invalid overlap receipt');
   }
+  const age = Date.now() - checkedAt;
+  if (!receipt.gsc.available || age < 0 || age > maxAgeMs) return undefined;
   return receipt as OverlapReceipt;
 }
 
 export function saveOverlapReceipt(receipt: OverlapReceipt, dir?: string) {
-  writeOnce(overlapReceiptPath(receipt.contentHash, dir), receipt);
-  return loadOverlapReceipt(receipt.contentHash, dir)!;
+  if (!receipt.gsc.available) throw new Error('Cannot save an overlap receipt without query/page evidence');
+  writeAtomically(overlapReceiptPath(receipt.contentHash, dir), receipt, true);
+}
+
+export function invalidateOverlapReceipt(hash: string, stale: OverlapReceipt, dir?: string) {
+  const current = loadOverlapReceipt(hash,dir);
+  if (current?.rivalFingerprint !== stale.rivalFingerprint || current.checkedAt !== stale.checkedAt) return;
+  try { unlinkSync(overlapReceiptPath(hash,dir)); }
+  catch (error) { if ((error as NodeJS.ErrnoException).code !== 'ENOENT') throw error; }
 }
 
 export function requireOverlapReceipt(hash: string, dir?: string, allowMissing = false) {
   const receipt = loadOverlapReceipt(hash,dir);
   if (!receipt) {
     if (allowMissing) return undefined;
-    throw new OverlapError('OVERLAP_RECEIPT_REQUIRED', 'No overlap receipt matches the current draft content');
+    throw new OverlapError('OVERLAP_RECEIPT_REQUIRED', 'No current overlap receipt matches the draft content');
   }
   for (const judgement of receipt.judgements) {
     const decision = decide(judgement);
@@ -69,7 +86,7 @@ export function requireOverlapReceipt(hash: string, dir?: string, allowMissing =
 
 // Bind the exact document sent to Sanity, including the generated Portable Text keys.
 export function recordStagedOverlap(doc: Doc, contentHash: string, dir = receiptDir()) {
-  writeOnce(join(dir, 'staged', `${draftHash(doc)}.json`), {contentHash});
+  writeAtomically(join(dir, 'staged', `${draftHash(doc)}.json`), {contentHash});
 }
 
 export function requireStagedOverlap(doc: Doc, dir = receiptDir(), allowMissing = false) {
@@ -79,5 +96,5 @@ export function requireStagedOverlap(doc: Doc, dir = receiptDir(), allowMissing 
     throw new OverlapError('OVERLAP_RECEIPT_REQUIRED', 'No overlap receipt matches the staged Sanity draft',
       'Run overlap <file> and stage <file> again using the same receipt directory.');
   }
-  requireOverlapReceipt(record.contentHash, dir);
+  return requireOverlapReceipt(record.contentHash, dir);
 }

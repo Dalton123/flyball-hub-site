@@ -4,6 +4,7 @@ import { readFileSync, mkdtempSync, writeFileSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { readDraft, toBlocks, toMarkdown, validate } from '../src/content.js';
+import { overlap } from '../src/overlap/command.js';
 import { classifyLink, publishMutations, stage } from '../src/operations.js';
 import type { Sanity } from '../src/sanity.js';
 const fixture = new URL('./fixtures/example.md',import.meta.url).pathname;
@@ -26,9 +27,14 @@ test('draft and published revisions both guard promotion',() => {
   assert.equal(mutations[0].patch.ifRevisionID,'draft-rev'); assert.equal(mutations[1].patch.ifRevisionID,'live-rev'); assert.deepEqual(mutations[1].patch.unset,['obsolete']);
   assert.throws(()=>publishMutations({_id:'drafts.blog-x',_type:'blog'}),/revision/);
 });
-test('stage creates only a deterministic draft using the mocked client',async () => {
+test('stage creates only a deterministic draft using the mocked client',async t => {
+  const dir = mkdtempSync(join(tmpdir(), 'stage-receipt-'));
+  t.after(() => rmSync(dir, {recursive:true, force:true}));
+  const gsc = join(dir,'gsc.json');
+  writeFileSync(gsc,'{"rows":[]}');
   const mutations:any[]=[]; const api:Sanity={async query<T>(){return [] as T},async mutate(m){mutations.push(...m);return {ok:true}}};
-  await stage(fixture,false,api,{noOverlapReceipt:true}); assert.equal(mutations[0].create._id,'drafts.blog-synthetic-example');
+  await overlap({file:fixture,gsc,receipt:dir},{api});
+  await stage(fixture,false,api,{receipt:dir}); assert.equal(mutations[0].create._id,'drafts.blog-synthetic-example');
   assert.ok(!JSON.stringify(mutations).includes('createOrReplace'));
 });
 test('classifies affiliate tags, search pages and Amazon bot blocks',() => {

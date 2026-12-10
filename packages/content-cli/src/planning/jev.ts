@@ -12,9 +12,10 @@ export const jevModel = 'jev-1.14.0';
 export const pricePerInputToken=0.042/1_000_000;
 export function ledger(){ return existsSync(ledgerPath)?JSON.parse(readFileSync(ledgerPath,'utf8')):{requests:0,input_tokens:0,output_tokens:0,cost_usd:0}; }
 export const jev:Jev=async (state,questions)=>{
- const key=process.env.TYPESAFE_API_KEY || readFileSync(join(homedir(),'.config/typesafe/api-key'),'utf8').trim();
+ if (!Number.isFinite(spendCap) || spendCap < 0) throw new Error('Invalid Jev spend cap');
  const current=ledger(); const estimated=Math.ceil(JSON.stringify({state,questions}).length/2)+1000;
  if (current.cost_usd+estimated*pricePerInputToken>spendCap) throw new Error('Estimated request would exceed the configured run cap');
+ const key=process.env.TYPESAFE_API_KEY || readFileSync(join(homedir(),'.config/typesafe/api-key'),'utf8').trim();
  const response=await fetch('https://api.typesafe.ai/v1/systemone',{method:'POST',headers:{Authorization:`Bearer ${key}`,'Content-Type':'application/json'},body:JSON.stringify({model:jevModel,state,questions}),signal:AbortSignal.timeout(120000)});
  if(!response.ok) throw new Error(`Jev request failed: HTTP ${response.status}: ${await response.text()}`);
  const result=await response.json() as Result;

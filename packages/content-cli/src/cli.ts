@@ -13,7 +13,7 @@ import { deployStatus, diff, EvidenceError, linksVerify, publish, stage, validat
 type Handler = (args:string[],flags:Set<string>, options:Record<string,string>) => Promise<unknown>;
 const overlapOptions = (opts: Record<string,string>) => ({gsc:opts['--gsc'],plan:opts['--plan'],receipt:opts['--receipt']});
 const stageOptions = (flags: Set<string>, opts: Record<string,string>) => ({
-  receipt:opts['--receipt'], noOverlapReceipt:flags.has('--no-overlap-receipt'),
+  receipt:opts['--receipt'], noOverlapReceipt:flags.has('--no-overlap-receipt'), reason:opts['--reason'],
 });
 class CommandOutput {
   constructor(public data:unknown, public notices:Notice[] = [], public failure?:{code:string;message:string;next:string}) {}
@@ -61,16 +61,16 @@ const help = [
   ['help','List commands','[--json]','none'], ['search','Find documents','<query>','none'], ['get','Read a document','<slug|id> [--markdown]','none'],
   ['validate','Validate a draft','<file> [--receipt dir] [--gsc file] [--plan file]','none'], ['links verify','Verify links and stock','<file|slug> [--evidence file.json] [--on YYYY-MM-DD] [--days N]','none'],
   ['images pick','Find image candidates','--query text [--tags tags]','none'], ['images use','Attach a licensed image','<file> <source> --alt text [--credit text] [--dry-run]','Sanity write and vault write'],
-  ['refresh','Create a refresh draft','<file> [--dry-run]','Sanity write and vault write'], ['stage','Create a new draft','<file> [--dry-run] [--receipt dir] [--no-overlap-receipt]','Sanity draft + local receipt binding; none with --dry-run'], ['diff','Compare a draft','<file>','none'],
-  ['preview','Report preview availability','','none'], ['publish','Publish and deploy','<slug> [--file file] [--dry-run] [--receipt dir] [--no-overlap-receipt]','Sanity write and deploy'],
+  ['refresh','Create a refresh draft','<file> [--dry-run]','Sanity write and vault write'], ['stage','Create a new draft','<file> [--dry-run] [--receipt dir] [--no-overlap-receipt --reason text]','Sanity draft + local receipt binding; none with --dry-run'], ['diff','Compare a draft','<file>','none'],
+  ['preview','Report preview availability','','none'], ['publish','Publish and deploy','<slug> [--file file] [--dry-run] [--receipt dir] [--no-overlap-receipt --reason text]','Sanity write and deploy'],
   ['deploy-status','Check deployment','[--wait] [--timeout seconds]','none'], ['verify','Verify live post','<slug>','none'],
   ['plan show','Read plan','','none'], ['plan add','Add a candidate','<title> [notes]','vault write'], ['plan bump','Replace a slot','<date> <title> <evidence>','vault write'],
   ['plan score','Score candidates','[file] [window] [--gsc file] [--plan file]','vault write and Jev usage'], ['plan generate','Generate a plan','','vault write'], ['audit','Audit site content','','vault write'],
   ['overlap','Check draft or topic intent, or rank site pairs','(<file> [--receipt dir] | --title text --query text) [--plan file] [--gsc file] | --site [--gsc file]','Jev usage for rival judgements; local receipt for drafts; none in site mode'],
 ].map(([command,purpose,arguments_,sideEffects])=>{
   const overlapCodes = command === 'overlap'
-    ? ['INTENT_OVERLAP','INTENT_OVERLAP_REVIEW','LINK_SUGGESTED','OVERLAP_GSC_REQUIRED']
-    : ['validate','stage','publish'].includes(command) ? ['OVERLAP_RECEIPT_REQUIRED','INTENT_OVERLAP'] : [];
+    ? ['INTENT_OVERLAP','INTENT_OVERLAP_REVIEW','LINK_SUGGESTED','OVERLAP_GSC_REQUIRED','OVERLAP_GSC_UNAVAILABLE','OVERLAP_JEV_FAILED']
+    : ['validate','stage','publish'].includes(command) ? ['OVERLAP_RECEIPT_REQUIRED','INTENT_OVERLAP',...(command === 'validate' ? [] : ['OVERLAP_BYPASS_DENIED'])] : [];
   const errorCodes = ['COMMAND_FAILED', 'INVALID_ARGUMENT', ...overlapCodes,
     ...(command === 'images use' ? ['IMAGE_UNSAFE','IMAGE_USE_FAILED'] : []),
     ...(command === 'stage' ? ['STAGE_REFRESH_SPEC'] : []),
@@ -97,7 +97,7 @@ const help = [
   };
 });
 class ResultError extends Error { constructor(message:string,public data:unknown) { super(message); } }
-const valueOptions = new Set(['--file','--timeout','--query','--tags','--alt','--credit','--evidence','--on','--days','--title','--gsc','--plan','--receipt']);
+const valueOptions = new Set(['--file','--timeout','--query','--tags','--alt','--credit','--evidence','--on','--days','--title','--gsc','--plan','--receipt','--reason']);
 const booleanFlags = new Set(['--json','--dry-run','--markdown','--wait','--site','--no-overlap-receipt']);
 function parseArgs(argv: string[]) {
   const flags = new Set<string>();
@@ -134,7 +134,8 @@ async function main() {
     const error = data.failure || (review || undefined);
     const notices = data.notices.filter(notice => notice.severity !== 'error');
     const next = [...new Set([...(error ? [error.next] : []), ...data.notices.map(notice => notice.next)])];
-    const code = error?.code ?? (name === 'overlap' && notices.some(notice => notice.code === 'LINK_SUGGESTED') ? 'LINK_SUGGESTED' : null);
+    const status = notices.find(notice => notice.code === 'OVERLAP_GSC_UNAVAILABLE') ?? notices.find(notice => notice.code === 'LINK_SUGGESTED');
+    const code = error?.code ?? (name === 'overlap' ? status?.code ?? null : null);
     print({ok:!error,command:name,code,data:data.data,warnings:notices,next,
       error:error ? {code:error.code,message:error.message,next:error.next} : null}, flags);
     if (error) process.exitCode = data.failure ? 1 : 2;

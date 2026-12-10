@@ -1,6 +1,6 @@
 import {readFileSync,writeFileSync,mkdirSync,existsSync} from 'node:fs';
 import {join} from 'node:path';
-import {client} from '../sanity.js';
+import {client,type Sanity} from '../sanity.js';
 import {toMarkdown} from '../content.js';
 import {auditQuestions,topicQuestions,verdict} from './questions.js';
 import {jev,ledger,calculateTopic} from './jev.js';
@@ -8,7 +8,7 @@ import type {Jev} from './jev.js';
 import {bumpDecision} from './questions.js';
 import {generatePlan} from './generate.js';
 import {contentDir as root,gscRows,loadQueryCache,normal,siteUrls} from '../overlap/gsc.js';
-import {livePages,planSlots,retrieve,topic} from '../overlap/retrieval.js';
+import {jevExcerpt,jevSharedQueries,livePages,planSlots,retrieve,topic} from '../overlap/retrieval.js';
 export {gscDir,normal} from '../overlap/gsc.js';
 const path=(f:string)=>join(root(),'pipeline',f);
 // Local calendar date, so a 03:00 UK run is stamped with the day it ran.
@@ -31,7 +31,9 @@ async function scoreTopics(items:any[], publishDate:string, ask:Jev=jev, options
    publish_date:publishDate,
    search_evidence_interpretation:'Assess the supplied competitor gaps, site page totals and relevant queries on comparable evidence. New topics have no target page data yet; missing data means unknown demand, not zero. Site query impressions are not total market search volume.',
    live_page_duplicate_context:{
-    rivals:retrieve(candidate,pages,cache.rows,slots),
+    rivals:retrieve(candidate,pages,cache.rows,slots).map(rival => ({
+     ...rival,...jevExcerpt(rival),sharedQueries:jevSharedQueries(rival),
+    })),
     gsc_query_page_evidence:cache.available ? 'available' : 'unavailable',
     interpretation:'Use the retrieved published rivals and their evidence for the live-page duplicate question. Plan slots provide editorial context. The refresh target itself is excluded. An empty list means retrieval found no matching rival.',
    },
@@ -60,20 +62,23 @@ export function aggregatePageRows(rows:any[]) {
  }
  return pages;
 }
-async function audit(){
- const urls=await siteUrls();
- const gsc=gscRows();const pages=aggregatePageRows(gsc.rows);
- const docs=await client().query<any[]>('*[defined(slug.current)]{...}');const byPath=new Map<string,any[]>();for(const d of docs){const key=normal(d.slug.current);byPath.set(key,[...(byPath.get(key)||[]),d]);}
+export async function audit(deps: {
+ readSite?:typeof siteUrls; readGsc?:typeof gscRows; api?:Pick<Sanity,'query'>; ask?:Jev; readLedger?:typeof ledger;
+} = {}){
+ const day = today();
+ const urls=await (deps.readSite ?? siteUrls)();
+ const gsc=(deps.readGsc ?? gscRows)();const pages=aggregatePageRows(gsc.rows);
+ const docs=await (deps.api ?? client()).query<any[]>('*[defined(slug.current)]{...}');const byPath=new Map<string,any[]>();for(const d of docs){const key=normal(d.slug.current);byPath.set(key,[...(byPath.get(key)||[]),d]);}
  const results:any[]=[];const missing:any[]=[];
  for(const url of urls){const key=normal(url);const candidates=byPath.get(key)||[];if(candidates.length!==1){missing.push({url,reason:candidates.length?'Ambiguous Sanity slug':'No matching Sanity document'});continue;}
   const doc=candidates[0];const metrics=pages.get(key)||null;const markdown=toMarkdown(doc.richText||[]);const state={url,title:doc.title||doc.name,description:doc.description||doc.metaDescription||null,updated:doc._updatedAt,markdown,other_content:markdown?'':doc,gsc_90d:metrics?{clicks:metrics.clicks,impressions:metrics.impressions,position:metrics.position}:null};
-  const r=await jev(state,auditQuestions);const quality=r.answers.quality?.score;if(typeof quality!=='number')throw new Error(`Missing quality score for ${url}`);
+  const r=await (deps.ask ?? jev)(state,auditQuestions);const quality=r.answers.quality?.score;if(typeof quality!=='number')throw new Error(`Missing quality score for ${url}`);
   const deficit=1-quality/2;const priority=metrics ? metrics.impressions*Math.max(0,metrics.position-3)*deficit : null;
   results.push({url,title:state.title,source_coverage:markdown ? 'Sanity rich text' : 'Sanity fields only; rendered or dynamic content may be absent',gsc:state.gsc_90d,quality_0_to_10:quality*5,freshness_0_to_10:(r.answers.freshness.score??0)*5,affiliate_fit_0_to_10:(r.answers.affiliate.score??0)*5,priority,flags:Object.fromEntries(['search_links','stale_products','missing_links','weak_snippet'].map(k=>[k,{probability:r.answers[k].noul,verdict:verdict(r.answers[k].noul!)}])),model:r.model,answers:r.answers});
-  save(path(`audit-${today()}.partial.json`),{gsc_period:{start:gsc.start,end:gsc.end},sitemap_urls:urls.length,results,missing});
+  save(path(`audit-${day}.partial.json`),{gsc_period:{start:gsc.start,end:gsc.end},sitemap_urls:urls.length,results,missing});
  }
- results.sort((a,b)=>(b.priority??-1)-(a.priority??-1));const output={gsc_period:{start:gsc.start,end:gsc.end},sitemap_urls:urls.length,gsc_query_page_rows:gsc.query_page_rows,scored:results.length,missing,formula:'impressions × max(0, average position − 3) × (1 − quality / 10)',results,usage:ledger()};save(path(`audit-${today()}.json`),output);
- const lines=[`# Site audit — ${longDate()}`,'','Some index pages are assembled dynamically; Sanity fields may omit rendered content, making their quality scores unreliable. Review before acting.','','90-day page totals; ranking = impressions × max(0, position − 3) × (1 − quality / 10). A missing GSC row is unknown, not zero.','','| Rank | Page | Clicks | Impressions | Position | Quality / 10 | Priority | Flags (yes or uncertain) |','|---:|---|---:|---:|---:|---:|---:|---|',...results.map((r,i)=>`| ${i+1} | [${r.title||r.url}](${r.url}) | ${r.gsc?.clicks??'—'} | ${r.gsc?.impressions??'—'} | ${r.gsc?.position?.toFixed(1)??'—'} | ${r.quality_0_to_10.toFixed(1)} | ${r.priority?.toFixed(0)??'—'} | ${Object.entries(r.flags).filter(([,v])=>(v as {verdict:string}).verdict!=='no').map(([k,v])=>`${k}: ${(v as {verdict:string}).verdict}`).join(', ')||'none'} |`),'','## Missing Sanity source',...missing.map(m=>`- ${m.url}: ${m.reason}`)];writeFileSync(path('audit-2026-12-10.md'),lines.join('\n')+'\n');return {scored:results.length,missing,output:path('audit-2026-12-10.json'),usage:ledger()};
+ results.sort((a,b)=>(b.priority??-1)-(a.priority??-1));const output={gsc_period:{start:gsc.start,end:gsc.end},sitemap_urls:urls.length,gsc_query_page_rows:gsc.query_page_rows,scored:results.length,missing,formula:'impressions × max(0, average position − 3) × (1 − quality / 10)',results,usage:(deps.readLedger ?? ledger)()};const jsonFile=path(`audit-${day}.json`);save(jsonFile,output);
+ const lines=[`# Site audit — ${longDate()}`,'','Some index pages are assembled dynamically; Sanity fields may omit rendered content, making their quality scores unreliable. Review before acting.','','90-day page totals; ranking = impressions × max(0, position − 3) × (1 − quality / 10). A missing GSC row is unknown, not zero.','','| Rank | Page | Clicks | Impressions | Position | Quality / 10 | Priority | Flags (yes or uncertain) |','|---:|---|---:|---:|---:|---:|---:|---|',...results.map((r,i)=>`| ${i+1} | [${r.title||r.url}](${r.url}) | ${r.gsc?.clicks??'—'} | ${r.gsc?.impressions??'—'} | ${r.gsc?.position?.toFixed(1)??'—'} | ${r.quality_0_to_10.toFixed(1)} | ${r.priority?.toFixed(0)??'—'} | ${Object.entries(r.flags).filter(([,v])=>(v as {verdict:string}).verdict!=='no').map(([k,v])=>`${k}: ${(v as {verdict:string}).verdict}`).join(', ')||'none'} |`),'','## Missing Sanity source',...missing.map(m=>`- ${m.url}: ${m.reason}`)];writeFileSync(path(`audit-${day}.md`),lines.join('\n')+'\n');return {scored:results.length,missing,output:jsonFile,queryPageRows:gsc.query_page_rows.length,usage:output.usage};
 }
 export const planningCommands={plan:async(args:string[],_flags:Set<string>,opts:Record<string,string>)=>plan(args,jev,{gsc:opts['--gsc'],plan:opts['--plan']}),audit:async()=>audit()};
 export {scoreTopics,eventBonus,plan};

@@ -7,6 +7,8 @@ export const contentDir = () => process.env.FLYBALL_CONTENT_DIR || join(homedir(
 export const gscDir = () => process.env.FLYBALL_GSC_DIR || join(homedir(), 'mcp-gsc');
 export const normal = (url: string) => new URL(url, 'https://www.flyballhub.com').pathname.replace(/\/$/, '') || '/';
 
+type SearchRow = {keys:string[]; clicks:number; impressions:number; position:number};
+export type GscAuditRows = {start:string; end:string; rows:SearchRow[]; query_page_rows:SearchRow[]};
 export type QueryPageRow = { query: string; path: string; impressions: number };
 export type QueryCache = { file?: string; rows: QueryPageRow[]; available: boolean };
 
@@ -22,7 +24,13 @@ function newestAudit() {
 
 export function loadQueryCache(file = newestAudit()): QueryCache {
   if (!file) return {rows:[], available:false};
-  const audit = JSON.parse(readFileSync(file, 'utf8'));
+  let source: string;
+  try { source = readFileSync(file, 'utf8'); }
+  catch (error) {
+    if ((error as NodeJS.ErrnoException).code === 'ENOENT') return {file, rows:[], available:false};
+    throw error;
+  }
+  const audit = JSON.parse(source);
   const raw = Array.isArray(audit) ? audit : audit.gsc_query_page_rows ?? audit.rows;
   if (raw === undefined) return {file, rows:[], available:false};
   if (!Array.isArray(raw)) throw new Error('Expected a GSC query/page row array');
@@ -39,7 +47,7 @@ export function loadQueryCache(file = newestAudit()): QueryCache {
 }
 
 // Use the same window for page totals and query/page evidence. The API can return fewer than all rows.
-export function gscRows() {
+export function gscRows(): GscAuditRows {
   const script = `import sys,json,datetime
 sys.path.insert(0,${JSON.stringify(gscDir())})
 from gsc_server import get_gsc_service
@@ -53,7 +61,9 @@ def fetch(dimensions):
         rows.extend(batch)
         if len(batch)<25000: return rows
 print(json.dumps({"start":str(start),"end":str(end),"rows":fetch(["page"]),"query_page_rows":fetch(["query","page"])}))`;
-  return JSON.parse(execFileSync(join(gscDir(), 'venv/bin/python'), ['-c', script], {encoding:'utf8', maxBuffer:30_000_000}));
+  const report: GscAuditRows = JSON.parse(execFileSync(join(gscDir(), 'venv/bin/python'), ['-c', script], {encoding:'utf8', maxBuffer:30_000_000}));
+  if (!Array.isArray(report.query_page_rows)) throw new Error('Audit did not retrieve GSC query/page rows');
+  return report;
 }
 
 export async function siteUrls() {
