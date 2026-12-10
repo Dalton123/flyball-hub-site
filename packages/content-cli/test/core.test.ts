@@ -1,6 +1,8 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { readFileSync } from 'node:fs';
+import { readFileSync, mkdtempSync, writeFileSync, rmSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
 import { readDraft, toBlocks, toMarkdown, validate } from '../src/content.js';
 import { classifyLink, publishMutations, stage } from '../src/operations.js';
 import type { Sanity } from '../src/sanity.js';
@@ -35,4 +37,14 @@ test('classifies affiliate tags, search pages and Amazon bot blocks',() => {
   assert.equal(classifyLink('https://www.amazon.co.uk/dp/abc',200).state,'fail');
   assert.equal(classifyLink('https://www.awin1.com/cread.php?awinaffid=123',200).state,'pass');
   assert.equal(classifyLink('https://www.awin1.com/cread.php',200).state,'fail');
+});
+
+for (const extra of [{target_slug:'brand-new-post', fields:['richText']}, {sanity_id:'abc123'}, {fields:['richText']}]) test(`stage refuses a refresh or change spec (${Object.keys(extra).join('+')})`, async t => {
+  const dir = mkdtempSync(join(tmpdir(), 'stage-spec-'));
+  t.after(() => rmSync(dir, {recursive:true, force:true}));
+  const file = join(dir, 'spec.md');
+  const frontmatter = Object.entries({slug:'brand-new-post', description:'A post', ...extra}).map(([k, v]) => `${k}: ${JSON.stringify(v)}`).join('\n');
+  writeFileSync(file, `---\n${frontmatter}\n---\n\n## Heading\n\nBody text.\n`);
+  const api: Sanity = {async query<T>() { return [] as T; }, async mutate() { throw new Error('unexpected mutation'); }};
+  await assert.rejects(stage(file, true, api), (e: any) => e.code === 'STAGE_REFRESH_SPEC');
 });

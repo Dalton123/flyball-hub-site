@@ -5,13 +5,14 @@ import { toMarkdown } from './content.js';
 import { refresh } from './refresh.js';
 import { pickImages } from './images.js';
 import { useImage } from './upload.js';
-import { deployStatus, diff, linksVerify, publish, stage, validateFile, verify } from './operations.js';
+import { deployStatus, diff, EvidenceError, linksVerify, publish, stage, validateFile, verify } from './operations.js';
 
 type Handler = (args:string[],flags:Set<string>, options:Record<string,string>) => Promise<unknown>;
 const required = (arg:string|undefined, name:string) => { if (!arg) throw new Error(`Missing ${name}`); return arg; };
 // Register future command groups here (plan, audit, images) without changing dispatch.
 export const commands: Record<string,Handler> = {
   ...planningCommands,
+  async help() { return {commands: help}; },
   async refresh(args,flags) { return refresh(required(args[0],'file'), flags.has('--dry-run')); },
   async 'images pick'(_args,_flags,opts) { return pickImages(required(opts['--query'],'query'), (opts['--tags'] || '').split(',').filter(Boolean)); },
   async 'images use'(args,flags,opts) { return useImage(required(args[0],'file'), required(args[1],'source: Sanity asset ID, Pexels page, image URL or file'), {alt: required(opts['--alt'],'--alt'), credit: opts['--credit'], dryRun: flags.has('--dry-run')}); },
@@ -24,19 +25,45 @@ export const commands: Record<string,Handler> = {
   async publish(args,flags,opts) { return publish(required(args[0],'slug'),flags.has('--dry-run'),opts['--file']); },
   async 'deploy-status'(_args,flags,opts) { const timeout=Number(opts['--timeout'] || '600'); if (!Number.isFinite(timeout) || timeout <= 0) throw new Error('Timeout must be a positive number of seconds'); return deployStatus(flags.has('--wait'),timeout); },
   async verify(args) { const result=await verify(required(args[0],'slug')); if (!result.valid) throw new ResultError('Live verification failed',result); return result; },
-  async 'links verify'(args) { const result=await linksVerify(required(args[0],'file or slug')); if (!result.valid) throw new ResultError('Some links failed or could not be verified',result); return result; },
+  async 'links verify'(args,_flags,opts) { const result=await linksVerify(required(args[0],'file or slug'),undefined,{evidence:opts['--evidence'],on:opts['--on'],days:opts['--days'] === undefined ? undefined : Number(opts['--days'])}); if (!result.valid) throw new ResultError('Some links failed or could not be verified',result); return result; },
 };
+const help = [
+  ['help','List commands','[--json]','none'], ['search','Find documents','<query>','none'], ['get','Read a document','<slug|id> [--markdown]','none'],
+  ['validate','Validate a draft','<file>','none'], ['links verify','Verify links and stock','<file|slug> [--evidence file.json] [--on YYYY-MM-DD] [--days N]','none'],
+  ['images pick','Find image candidates','--query text [--tags tags]','none'], ['images use','Attach a licensed image','<file> <source> --alt text [--credit text] [--dry-run]','Sanity write and vault write'],
+  ['refresh','Create a refresh draft','<file> [--dry-run]','Sanity write and vault write'], ['stage','Create a new draft','<file> [--dry-run]','Sanity write'], ['diff','Compare a draft','<file>','none'],
+  ['preview','Report preview availability','','none'], ['publish','Publish and deploy','<slug> [--file file] [--dry-run]','Sanity write and deploy'],
+  ['deploy-status','Check deployment','[--wait] [--timeout seconds]','none'], ['verify','Verify live post','<slug>','none'],
+  ['plan show','Read plan','','none'], ['plan add','Add a candidate','<title> [notes]','vault write'], ['plan bump','Replace a slot','<date> <title> <evidence>','vault write'],
+  ['plan score','Score candidates','[file] [window]','vault write'], ['plan generate','Generate a plan','','vault write'], ['audit','Audit site content','','vault write'],
+].map(([command,purpose,arguments_,sideEffects])=>({command,purpose,arguments:arguments_,sideEffects,errorCodes:['COMMAND_FAILED', ...(command === 'images use' ? ['IMAGE_UNSAFE'] : []), ...(command === 'stage' ? ['STAGE_REFRESH_SPEC'] : []), ...(command === 'validate' ? ['VALIDATION_FAILED'] : []), ...(command === 'links verify' ? ['LINKS_INVALID','EVIDENCE_INVALID'] : []), ...(command === 'refresh' ? ['REFRESH_FAILED'] : []), ...(command === 'plan bump' ? ['PLAN_BUMP_FAILED'] : []), ...(command === 'images use' ? ['IMAGE_USE_FAILED'] : []), 'INVALID_ARGUMENT']}));
 class ResultError extends Error { constructor(message:string,public data:unknown) { super(message); } }
-async function main() {
-  const argv=process.argv.slice(2); const flags=new Set<string>(); const options:Record<string,string>={}; const positional:string[]=[];
-  for (let i=0;i<argv.length;i++) {
-    const arg=argv[i];
-    if (['--file','--timeout','--query','--tags','--alt','--credit'].includes(arg)) options[arg]=required(argv[++i],arg);
-    else if (['--json','--dry-run','--markdown','--wait'].includes(arg)) flags.add(arg);
-    else if (arg.startsWith('--')) throw new Error(`Unknown option ${arg}`);
+const valueOptions = new Set(['--file','--timeout','--query','--tags','--alt','--credit','--evidence','--on','--days']);
+const booleanFlags = new Set(['--json','--dry-run','--markdown','--wait']);
+function parseArgs(argv: string[]) {
+  const flags = new Set<string>();
+  const options: Record<string,string> = {};
+  const positional: string[] = [];
+  let argumentError: Error | undefined;
+  for (let i=0; i<argv.length; i++) {
+    const arg = argv[i];
+    if (valueOptions.has(arg)) {
+      const value = argv[i+1];
+      if (value === undefined || value.startsWith('--')) argumentError ??= new Error(`Missing ${arg}`);
+      else { options[arg] = value; i++; }
+    } else if (booleanFlags.has(arg)) flags.add(arg);
+    else if (arg.startsWith('--')) argumentError ??= new Error(`Unknown option ${arg}`);
     else positional.push(arg);
   }
-  let name=positional.shift() || ''; if (name==='links' || name==='images') name += ` ${positional.shift() || ''}`;
+  let name = positional.shift() || '';
+  if (name === 'links' || name === 'images') name = `${name} ${positional.shift() || ''}`.trim();
+  return { name, positional, flags, options, argumentError };
+}
+
+const args = parseArgs(process.argv.slice(2));
+async function main() {
+  const { name, positional, flags, options, argumentError } = args;
+  if (argumentError) throw argumentError;
   const handler=commands[name]; if (!handler) throw new Error(`Unknown command: ${name || '(none)'}. Available: ${Object.keys(commands).join(', ')}`);
   const data=await handler(positional,flags,options);
   if (name === 'get' && flags.has('--markdown') && !flags.has('--json')) {
@@ -45,4 +72,9 @@ async function main() {
     console.log(matter.stringify(markdown, {...fields, type:document._type, sanity_id:document._id, slug:(document.slug as {current:string})?.current}));
   } else console.log(JSON.stringify({ok:true,command:name,data,error:null},null,flags.has('--json')?0:2));
 }
-main().catch((e:Error) => { console.log(JSON.stringify({ok:false,command:process.argv.slice(2).filter(x=>!x.startsWith('--')).slice(0,1)[0] || null,data:e instanceof ResultError?e.data:null,error:{message:e.message}})); process.exitCode=1; });
+main().catch((e:Error & {code?:string;next?:string}) => {
+  const name = args.name === 'plan' && args.positional[0] ? `plan ${args.positional[0]}` : args.name || null;
+  const code=(e.code === 'IMAGE_UNSAFE' || e.code === 'STAGE_REFRESH_SPEC' ? e.code : undefined) || (e instanceof ResultError && name === 'validate' ? 'VALIDATION_FAILED' : e instanceof ResultError && name === 'links verify' ? 'LINKS_INVALID' : /^(Missing |Unknown option|Unknown command)/.test(e.message) ? 'INVALID_ARGUMENT' : name === 'refresh' ? 'REFRESH_FAILED' : name === 'plan bump' ? 'PLAN_BUMP_FAILED' : name === 'images use' ? 'IMAGE_USE_FAILED' : e instanceof EvidenceError ? 'EVIDENCE_INVALID' : 'COMMAND_FAILED');
+  const next=e.next || (code === 'VALIDATION_FAILED' ? 'Fix the reported validation errors and retry.' : code === 'LINKS_INVALID' ? 'Fix failed links or supply current supporting evidence.' : code === 'INVALID_ARGUMENT' ? 'Run help --json and correct the arguments.' : code === 'REFRESH_FAILED' ? 'Correct the refresh spec or inspect Sanity state before retrying.' : code === 'PLAN_BUMP_FAILED' ? 'Correct the slot or supply sufficient event evidence.' : code === 'IMAGE_USE_FAILED' ? 'Check the image source and inspect Sanity state before retrying.' : code === 'EVIDENCE_INVALID' ? 'Check the evidence file, date and freshness options.' : 'Inspect the error and correct the input or environment.');
+  console.log(JSON.stringify({ok:false,command:name,data:e instanceof ResultError?e.data:null,error:{code,message:e.message,next}})); process.exitCode=1;
+});

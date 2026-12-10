@@ -15,10 +15,10 @@ test('bump enforces protected slots and records a reviewed swap',async()=>{
  const {mkdtempSync,mkdirSync,writeFileSync,readFileSync,rmSync}=await import('node:fs');
  const {tmpdir}=await import('node:os');const {join}=await import('node:path');
  const {plan}=await import('../src/planning/commands.js');const dir=mkdtempSync(join(tmpdir(),'flyball-plan-'));const old=process.env.FLYBALL_CONTENT_DIR;
- try { process.env.FLYBALL_CONTENT_DIR=dir;mkdirSync(join(dir,'pipeline'));const path=join(dir,'pipeline','plan.json');writeFileSync(path,JSON.stringify({weeks:[{slots:[{date:'2027-01-05',title:'Evergreen',type:'evergreen'},{date:'2027-01-07',title:'Crufts',tier:1,type:'event'}]}]}));
+ try { process.env.FLYBALL_CONTENT_DIR=dir;mkdirSync(join(dir,'pipeline'));const path=join(dir,'pipeline','plan.json');writeFileSync(path,JSON.stringify({weeks:[{slots:[{date:'2027-01-05',title:'Evergreen',type:'evergreen',draft:'old.md',draft_review:{decision:'approve'}},{date:'2027-01-07',title:'Crufts',tier:1,type:'event'}]}]}));
  await assert.rejects(plan(['bump','2027-01-07','News','evidence'],mock),/Tier 1/);
  await assert.rejects(plan(['bump','2027-01-05','News','evidence'],async()=>({...await mock({},topicQuestions),answers:{dated:{type:'noul',noul:.5},official:{type:'noul',noul:.9},duplicate:{type:'noul',noul:.1}}})),/review/);
- await plan(['bump','2027-01-05','News','official dated source; no duplicate'],mock);const slot=JSON.parse(readFileSync(path,'utf8')).weeks[0].slots[0];assert.equal(slot.status,'needs-dalton-ok');assert.equal(slot.previous.title,'Evergreen');
+ await plan(['bump','2027-01-05','News','official dated source; no duplicate'],mock);const slot=JSON.parse(readFileSync(path,'utf8')).weeks[0].slots[0];assert.equal(slot.status,'needs-dalton-ok');assert.equal(slot.previous.title,'Evergreen');assert.equal(slot.previous.draft,'old.md');assert.equal(slot.previous.draft_review.decision,'approve');assert.equal(slot.draft,undefined);assert.equal(slot.draft_review,undefined);
  } finally {if(old===undefined)delete process.env.FLYBALL_CONTENT_DIR;else process.env.FLYBALL_CONTENT_DIR=old;rmSync(dir,{recursive:true,force:true})}
 });
 

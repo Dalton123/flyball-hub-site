@@ -61,28 +61,59 @@ export async function validate(data: Doc, body: string, api: Sanity) {
   const issues: {rule:string; message:string; severity:'ERROR'|'WARN'}[] = [];
   const error = (rule:string, message:string) => issues.push({rule, message, severity:'ERROR'});
   const warn = (rule:string, message:string) => issues.push({rule, message, severity:'WARN'});
-  let doc: Doc | undefined;
-  try { doc = makeDocument(data, body); } catch (e) { error('SCHEMA', (e as Error).message); }
-  const words = body.replace(/<!--[^]*?-->/g, ' ').match(/[\p{L}\p{N}]+(?:['’-][\p{L}\p{N}]+)*/gu)?.length || 0;
-  const guide = /complete guide|ultimate guide|full guide|everything you|the only guide/i.test(data.title || '');
-  if (words < (guide ? 1500 : 600)) (guide ? error : warn)('WORD_COUNT', `${words} words; minimum ${guide ? 1500 : 600}`);
-  if (!/^##\s+\S/m.test(body)) error('HEADINGS', 'At least one H2 is required');
-  if (data.type === undefined || data.type === 'blog') {
-    if (!data.image?.asset?._ref || !data.image?.alt) error('IMAGE', 'Hero image asset reference and alt text required');
-    if (!doc?.authors?.[0]?._ref) error('AUTHOR', 'An author reference is required');
+  const fields = (data.sanity_id || data.target_slug) && Array.isArray(data.fields) ? data.fields : undefined;
+  const checkBody = !fields || fields.includes('richText');
+  const selectedBody = checkBody ? body : '';
+  const prose = selectedBody.replace(/<!--[^]*?-->/g, ' ').trim();
+  const words = prose.match(/[\p{L}\p{N}]+(?:['’-][\p{L}\p{N}]+)*/gu)?.length || 0;
+  let blocks: Doc[] = [];
+  if (fields) {
+    const allowed = new Set(['title', 'description', 'seoTitle', 'seoDescription', 'richText']);
+    if (!fields.length) error('FIELDS', 'Select at least one field');
+    for (const field of fields) {
+      if (typeof field !== 'string' || !allowed.has(field)) error('FIELDS', `Field not allowed: ${field}`);
+      else if (field !== 'richText' && (typeof data[field] !== 'string' || !data[field].trim())) error('FIELDS', `Missing selected field: ${field}`);
+    }
+    if (checkBody) try { blocks = toBlocks(body); } catch (e) { error('SCHEMA', (e as Error).message); }
+  } else {
+    let doc: Doc | undefined;
+    try { doc = makeDocument(data, body); } catch (e) { error('SCHEMA', (e as Error).message); }
+    blocks = doc?.richText || [];
+    const guide = /complete guide|ultimate guide|full guide|everything you|the only guide/i.test(data.title || '');
+    if (words < (guide ? 1500 : 600)) (guide ? error : warn)('WORD_COUNT', `${words} words; minimum ${guide ? 1500 : 600}`);
+    if (!/^##\s+\S/m.test(body)) error('HEADINGS', 'At least one H2 is required');
+    if (data.type === undefined || data.type === 'blog') {
+      if (!data.image?.asset?._ref || !data.image?.alt) error('IMAGE', 'Hero image asset reference and alt text required');
+      if (!doc?.authors?.[0]?._ref) error('AUTHOR', 'An author reference is required');
+    }
   }
-  const tokens = marked.lexer(body); const links: string[] = []; const images: {text?:string}[] = [];
-  marked.walkTokens(tokens, token => { if (token.type === 'link') links.push(token.href); if (token.type === 'image') images.push(token as {text?:string}); });
-  for (const block of doc?.richText || []) for (const mark of block.markDefs || []) { const href = mark.href || mark.customLink?.external; if (typeof href === 'string') links.push(href); }
-  if (images.some(i => !i.text?.trim())) error('IMAGE_ALT', 'Every image needs alt text');
-  for (const b of doc?.richText || []) if (b._type === 'image' && !b.alt?.trim()) error('IMAGE_ALT', 'Every image needs alt text');
-  if (data.contains_affiliates || links.some(l => /amazon\.|amzn\.|awin1\.com/i.test(l))) {
-    if (!/affiliate|commission/i.test(body)) error('AFFILIATE_DISCLOSURE', 'Affiliate disclosure required');
-    else if (!/affiliate links?|commission|amazon associate/i.test(body.replace(/<!--[^]*?-->/g, '').trimEnd().slice(-600))) error('AFFILIATE_DISCLOSURE_END', 'Affiliate posts must end with the disclosure line');
+
+  const links: string[] = [];
+  let annotatedAffiliate = false;
+  marked.walkTokens(marked.lexer(selectedBody), token => {
+    if (token.type === 'link') links.push(token.href);
+    if (token.type === 'image' && !token.text?.trim()) error('IMAGE_ALT', 'Every image needs alt text');
+  });
+  for (const block of blocks) {
+    if (block._type === 'image' && !block.alt?.trim()) error('IMAGE_ALT', 'Every image needs alt text');
+    for (const mark of block.markDefs || []) {
+      const href = mark.href || mark.customLink?.external;
+      if (typeof href === 'string') links.push(href);
+      if (mark.customLink?.isAffiliate) annotatedAffiliate = true;
+    }
   }
-  lintContent(data, body, warn);
-  const internal = links.filter(l => l.startsWith('/') && !l.startsWith('//'));
-  if (internal.length) {
+  if (checkBody && (data.contains_affiliates || annotatedAffiliate || links.some(l => /amazon\.|amzn\.|awin1?\.com/i.test(l)))) {
+    if (!/affiliate|commission/i.test(prose)) error('AFFILIATE_DISCLOSURE', 'Affiliate disclosure required');
+    else if (!/affiliate links?|commission|amazon associate/i.test(prose.split(/\r?\n/).at(-1) || '')) error('AFFILIATE_DISCLOSURE_END', 'Affiliate posts must end with the disclosure line');
+  }
+  const lintData = fields ? {
+    slug: data.slug || data.target_slug,
+    seoTitle: fields.includes('seoTitle') ? data.seoTitle : undefined,
+    seoDescription: fields.includes('seoDescription') ? data.seoDescription : undefined,
+  } : data;
+  lintContent(lintData, selectedBody, warn);
+  const internal = new Set(links.filter(l => l.startsWith('/') && !l.startsWith('//')));
+  if (internal.size) {
     const slugs = await api.query<string[]>('*[_type in ["blog","page","breed","organisation","blogIndex","breedIndex","organisationIndex"] && defined(slug.current)].slug.current');
     for (const link of internal) { const path = link.split(/[?#]/)[0].replace(/\/$/, '') || '/'; if (!slugs.some(s => (s.replace(/\/$/, '') || '/') === path)) error('LINK_BROKEN_INTERNAL', `No published document matches ${link}`); }
   }
