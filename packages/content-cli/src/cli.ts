@@ -1,4 +1,5 @@
 import matter from 'gray-matter';
+import { planningCommands } from './planning/commands.js';
 import { client, findDocument } from './sanity.js';
 import { toMarkdown } from './content.js';
 import { refresh } from './refresh.js';
@@ -9,6 +10,7 @@ type Handler = (args:string[],flags:Set<string>, options:Record<string,string>) 
 const required = (arg:string|undefined, name:string) => { if (!arg) throw new Error(`Missing ${name}`); return arg; };
 // Register future command groups here (plan, audit, images) without changing dispatch.
 export const commands: Record<string,Handler> = {
+  ...planningCommands,
   async refresh(args,flags) { return refresh(required(args[0],'file'), flags.has('--dry-run')); },
   async 'images pick'(_args,_flags,opts) { return pickImages(required(opts['--query'],'query'), (opts['--tags'] || '').split(',').filter(Boolean)); },
   async search(args) { const q=required(args[0],'query'); return {documents:await client().query('*[_type in ["blog","breed","page","organisation"] && (title match $query || name match $query || description match $query || slug.current match $query)]{_id,_type,title,name,description,slug} | order(_type asc)',{query:`*${q}*`})}; },
