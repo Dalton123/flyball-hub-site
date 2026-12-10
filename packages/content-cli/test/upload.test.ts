@@ -116,3 +116,13 @@ test('refuses an upload that would reuse an existing unconfirmed asset', async t
   }};
   await assert.rejects(useImage(file, external, {alt:'Dog running'}, api, pexelsFetch, rejectUpload), {code:'IMAGE_UNSAFE', message:/Matching Sanity asset/});
 });
+
+test('a Pexels credit is not a licence when the image is hosted elsewhere', async t => {
+  const file = draft(t, [{url:external, alt:'Dog running', credit:'Jo / Pexels'}]);
+  await assert.rejects(useImage(file, external, {alt:'A dog running', dryRun:true}, apiWith([]), rejectFetch, rejectUpload), /licence/);
+});
+test('--credit cannot replace a Sanity asset\'s stored credit', async t => {
+  const file = draft(t);
+  const asset = {tags:[], creditLine:'Jo / Pexels', source:{url:'https://www.pexels.com/photo/dog-1/'}};
+  await assert.rejects(useImage(file, assetId, {alt:'Dogs racing', credit:'Anything I like', dryRun:true}, apiWith(asset), rejectFetch, rejectUpload), /stored credit/);
+});

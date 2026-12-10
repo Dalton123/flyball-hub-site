@@ -142,3 +142,10 @@ test('CLI names the command after flags and distinguishes evidence errors from d
   assert.equal(run(missing, '--evidence', missing), 'EVIDENCE_INVALID');
   assert.equal(run(missing), 'COMMAND_FAILED');
 });
+
+test('caps the evidence window so old stock checks cannot be stretched to fit', async t => {
+  t.mock.timers.enable({apis:['Date'], now:new Date('2026-07-16T23:30:00Z')});
+  const file = fixture(refreshes[2]);
+  await assert.rejects(linksVerify(file, undefined, {on:'2026-07-18', days:15}), EvidenceError);
+  assert.equal((await linksVerify(file, undefined, {on:'2026-07-18', days:14})).valid, true);
+});

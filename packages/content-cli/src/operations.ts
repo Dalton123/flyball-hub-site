@@ -28,8 +28,11 @@ export function publishMutations(draft: Doc, published?: Doc, receipt?: Receipt)
   if (published && !published._rev) throw new Error('Published revision required');
   return [{patch:{id:draft._id, ifRevisionID:draft._rev, set:{[guardField]:draft[guardField]}}}, publishedMutation, {delete:{id:draft._id}}];
 }
+export class StageSpecError extends Error { code = 'STAGE_REFRESH_SPEC'; next = 'Use refresh <file> for a draft with sanity_id, target_slug or fields.'; }
 export async function stage(file:string, dry:boolean, api?:Sanity) {
   const {data, content} = readDraft(file);
+  // A refresh or change spec validates in partial mode, so it must never become a new document.
+  if (data.sanity_id || data.target_slug || data.fields !== undefined) throw new StageSpecError('stage creates new posts only; this file is a refresh or change spec');
   const report = await validate(data, content, api || {query: (...args) => client().query(...args), mutate: (...args) => client().mutate(...args)});
   if (!report.valid) throw new Error(`Validation failed: ${report.issues.filter(i => i.severity === 'ERROR').map(i => i.message).join('; ')}`);
   const doc = makeDocument(data, content); doc._id = `drafts.${doc._id}`;
@@ -89,6 +92,7 @@ export function classifyLink(url:string,status:number,finalUrl=url) {
   return {url,finalUrl,status,state,issues,stock: amazon || awin ? 'unverified' : 'not-applicable'};
 }
 export class EvidenceError extends Error {}
+export const MAX_EVIDENCE_DAYS = 14;
 
 type EvidenceEntry = {
   checked: number;
@@ -145,7 +149,7 @@ export async function linksVerify(input:string, api?:Sanity, options: {evidence?
   const today = londonDate.format(new Date());
   const on = parseDay(options.on ?? today);
   const days = options.days ?? 7;
-  if (!Number.isFinite(on) || !Number.isInteger(days) || days < 0) throw new EvidenceError('Invalid evidence date or days');
+  if (!Number.isFinite(on) || !Number.isInteger(days) || days < 0 || days > MAX_EVIDENCE_DAYS) throw new EvidenceError(`Invalid evidence date or days (days must be 0-${MAX_EVIDENCE_DAYS})`);
   if (on < parseDay(today)) throw new EvidenceError('Evidence date cannot be earlier than today in Europe/London');
   const evidence = loadEvidence(options.evidence, on, days);
   const request = options.request || fetch;

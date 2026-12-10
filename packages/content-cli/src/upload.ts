@@ -11,7 +11,8 @@ const PEXELS_PAGE = /^https:\/\/(?:www\.)?pexels\.com\/photo\/(?:[^/]*-)?(\d+)\/
 const LICENSED_HOSTS = new Set(['pexels.com', 'www.pexels.com', 'images.pexels.com', 'unsplash.com', 'www.unsplash.com', 'images.unsplash.com']);
 const UNCONFIRMED = /\b(?:unverified|unlicensed|unconfirmed|no (?:licen[cs]e|permission)|(?:licen[cs]e|permission) (?:pending|required|unknown|needed|not (?:confirmed|granted))|confirm permission)\b/i;
 const UNKNOWN_LICENCE = /^(?:none|unknown|pending|tbd|n\/?a|[-?])$/i;
-const LICENSED_CREDIT = /\b(?:Pexels|Unsplash|licensed (?:by|from|under)|licen[cs]e(?::\s*|\s+)(?:https?:|granted)|CC[ -](?:BY|SA|NC|ND)\b|CC0|creative commons|public domain|(?:used )?with (?:written )?permission|permission (?:confirmed|granted))\b/i;
+const HOST_CREDIT = /\b(?:Pexels|Unsplash)\b/i;
+const LICENSED_CREDIT = /\b(?:licensed (?:by|from|under)|licen[cs]e(?::\s*|\s+)(?:https?:|granted)|CC[ -](?:BY|SA|NC|ND)\b|CC0|creative commons|public domain|(?:used )?with (?:written )?permission|permission (?:confirmed|granted))\b/i;
 const TYPES: Record<string, string> = { '.jpg': 'image/jpeg', '.jpeg': 'image/jpeg', '.png': 'image/png', '.webp': 'image/webp' };
 
 export class ImageSafetyError extends Error { code = 'IMAGE_UNSAFE'; next = 'Choose a permission-cleared candidate with alt text and credit.'; }
@@ -77,7 +78,9 @@ export async function useImage(file: string, source: string, opts: { alt: string
       throw new ImageSafetyError('Candidate permission is unconfirmed');
     }
     const licence = text(candidate.licence);
-    if ((!licence || UNKNOWN_LICENCE.test(licence)) && !LICENSED_CREDIT.test(candidateCredit)) throw new ImageSafetyError('Candidate needs a licence or confirmed permission');
+    // A credit naming Pexels or Unsplash proves a licence only when the image is hosted there.
+    const creditProves = LICENSED_CREDIT.test(candidateCredit) || (HOST_CREDIT.test(candidateCredit) && licensedSource(text(candidate.url) || text(candidate.imageUrl) || source));
+    if ((!licence || UNKNOWN_LICENCE.test(licence)) && !creditProves) throw new ImageSafetyError('Candidate needs a licence or confirmed permission');
     if (!text(candidate.alt) || !candidateCredit) throw new ImageSafetyError('Candidate needs alt text and credit');
     if (requestedCredit && requestedCredit !== candidateCredit) throw new ImageSafetyError('--credit must match the candidate credit');
   }
@@ -92,7 +95,9 @@ export async function useImage(file: string, source: string, opts: { alt: string
     const asset = await api.query<Asset | null>(`*[_type == "sanity.imageAsset" && _id == $id][0]{${assetTags},creditLine,source}`, {id:assetRef});
     if (!asset || permissionUnconfirmed(asset.tags) || UNCONFIRMED.test(text(asset.creditLine))) throw new ImageSafetyError('Sanity asset permission is unconfirmed');
     if (!candidate && !licensedSource(asset.source?.url || '')) throw new ImageSafetyError('Choose a draft image candidate or an image from a licensed source');
-    credit ||= text(asset.creditLine);
+    const stored = text(asset.creditLine);
+    if (stored && requestedCredit && requestedCredit !== stored) throw new ImageSafetyError('--credit must match the asset\'s stored credit');
+    credit ||= stored;
   } else if (!candidate && !licensedSource(source)) {
     throw new ImageSafetyError('Choose a draft image candidate or an image from a licensed source');
   }
