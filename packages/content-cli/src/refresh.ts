@@ -1,9 +1,10 @@
 import { draftHash, receiptPath, saveReceipt, slugKey, type Receipt } from './receipt.js';
 import { readDraft, toBlocks, toMarkdown } from './content.js';
+import { PageInsertError, parsePageInserts, planPageInserts } from './page-inserts.js';
 import { client, findDocument, type Doc, type Sanity } from './sanity.js';
 
 const allowed = new Set(['title', 'description', 'seoTitle', 'seoDescription']);
-const controls = new Set(['sanity_id', 'target_slug', 'sanity_revision', 'fields', 'slug', 'keywords', 'status', 'revision_type', 'contains_affiliates', 'image_candidates', 'sponsor_card', 'draft_review', 'sources', 'schema_markup']);
+const controls = new Set(['sanity_id', 'target_slug', 'sanity_revision', 'fields', 'insert', 'slug', 'keywords', 'status', 'revision_type', 'contains_affiliates', 'image_candidates', 'sponsor_card', 'draft_review', 'sources', 'schema_markup']);
 
 /** Field selection is explicit; omitted fields never acquire generated defaults. */
 export function refreshCandidate(live: Doc, data: Doc, body: string) {
@@ -11,14 +12,16 @@ export function refreshCandidate(live: Doc, data: Doc, body: string) {
   if ('slug' in data && (typeof data.slug !== 'string' || !data.slug || ![live.slug?.current, live.slug?.current?.split('/').pop()].includes(data.slug))) {
     throw new Error('Published slug does not match slug');
   }
-  if (!Array.isArray(data.fields) || !data.fields.length) throw new Error('frontmatter fields must explicitly list the fields to change');
-  for (const field of data.fields) {
+  const inserts = parsePageInserts(data.insert);
+  const selected = data.fields === undefined && inserts.length ? [] : data.fields;
+  if (!Array.isArray(selected) || (!selected.length && !inserts.length)) throw new Error('frontmatter fields must explicitly list the fields to change');
+  for (const field of selected) {
     if (typeof field !== 'string' || (!allowed.has(field) && field !== 'richText')) throw new Error(`Field not allowed: ${field}`);
     if (field !== 'richText' && !(field in data)) throw new Error(`Missing selected field: ${field}`);
   }
-  for (const key of Object.keys(data)) if (!controls.has(key) && !data.fields.includes(key)) throw new Error(`Unselected frontmatter field: ${key}`);
+  for (const key of Object.keys(data)) if (!controls.has(key) && !selected.includes(key)) throw new Error(`Unselected frontmatter field: ${key}`);
   const set: Doc = {};
-  for (const field of data.fields) {
+  for (const field of selected) {
     if (field === 'richText') {
       const blocks = toBlocks(body);
       // Tables are editable body content, like text; other custom blocks stay protected.
@@ -34,12 +37,25 @@ export function refreshCandidate(live: Doc, data: Doc, body: string) {
       if (toMarkdown(live.richText || []).trim() !== body.trim()) set.richText = blocks;
     } else if (JSON.stringify(live[field]) !== JSON.stringify(data[field])) set[field] = data[field];
   }
-  if (!Object.keys(set).length) throw new Error('Refresh is a no-op');
+  const pageInsertPlan = inserts.length ? planPageInserts(live, inserts) : undefined;
+  if (pageInsertPlan?.changed) set.pageBuilder = pageInsertPlan.pageBuilder;
+  const noChange = !Object.keys(set).length;
+  if (!noChange && data.sanity_revision && data.sanity_revision !== live._rev) {
+    if (inserts.length) throw new PageInsertError('PAGE_INSERT_REVISION_CONFLICT', 'Published revision has moved');
+    throw new Error('Published revision has moved');
+  }
+  if (noChange && !pageInsertPlan) throw new Error('Refresh is a no-op');
   const fields = Object.entries(set).map(([field, after]) => ({field, before: live[field] ?? null, after}));
-  if (data.sanity_revision && data.sanity_revision !== live._rev) throw new Error('Published revision has moved');
   const copy = Object.fromEntries(Object.entries(live).filter(([key]) => !key.startsWith('_')));
   const draft: Doc = {...copy, ...set, _type:live._type, _id:`drafts.${live._id}`};
-  return {fields, mutation: [{create: draft}], publishedRevision: live._rev, atomicRevisionGuard: false};
+  return {
+    fields, mutation: noChange ? [] : [{create: draft}], publishedRevision: live._rev, atomicRevisionGuard: false,
+    ...(pageInsertPlan && {
+      status: noChange ? 'already_applied' as const : 'planned' as const,
+      pageBuilder: pageInsertPlan.report,
+      publishRevisionGuard: {id:live._id, ifRevisionID:live._rev},
+    }),
+  };
 }
 export async function refresh(file: string, dry: boolean, api: Sanity = client()) {
   const {data, content} = readDraft(file);
@@ -47,14 +63,15 @@ export async function refresh(file: string, dry: boolean, api: Sanity = client()
   const live = await findDocument(api, data.sanity_id || data.target_slug);
   if (data.sanity_id && live._id !== data.sanity_id) throw new Error('Published ID does not match sanity_id');
   if (data.target_slug && ![live.slug?.current, live.slug?.current?.split('/').pop()].includes(data.target_slug)) throw new Error('Published slug does not match target_slug');
+  const result = refreshCandidate(live, data, content);
+  if (result.status === 'already_applied') return {dryRun:dry, id:live._id, ...result};
   const existing = await api.query<Doc | null>('*[_id == $id][0]', {id:`drafts.${live._id}`}, true);
   if (existing) throw new Error('Existing draft found; refusing to overwrite it');
-  const result = refreshCandidate(live, data, content);
   const slug = slugKey(live.slug?.current || data.target_slug || '');
   const receipt: Receipt = {version:1, id:live._id, slug, baseRevision:live._rev, fields:result.fields, draftHash:draftHash(result.mutation[0].create)};
   const path = receiptPath(slug);
   if (dry) return {dryRun:true, id:live._id, ...result, receiptPath:path, receipt};
   saveReceipt(receipt);
-  try { return {dryRun:false, id:live._id, receiptPath:path, receipt, result:await api.mutate(result.mutation)}; }
+  try { return {dryRun:false, id:live._id, receiptPath:path, receipt, result:await api.mutate(result.mutation), ...(result.pageBuilder && {status:'staged',pageBuilder:result.pageBuilder})}; }
   catch (error) { throw new Error(`Draft creation failed or its outcome is unknown; receipt retained at ${path}. Inspect Sanity before removing it: ${(error as Error).message}`); }
 }

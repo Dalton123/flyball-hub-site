@@ -4,7 +4,7 @@ import { homedir } from 'node:os';
 import { join } from 'node:path';
 import type { Doc } from './sanity.js';
 
-export const refreshFields = new Set(['title', 'description', 'seoTitle', 'seoDescription', 'richText']);
+export const refreshFields = new Set(['title', 'description', 'seoTitle', 'seoDescription', 'richText', 'pageBuilder']);
 export type Receipt = { version: 1; id: string; slug: string; baseRevision: string; fields: {field: string; before: unknown; after: unknown}[]; draftHash: string };
 export function slugKey(value: string): string {
   const slug = value.replace(/\/$/, '').split('/').pop() || '';

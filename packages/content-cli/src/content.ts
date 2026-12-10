@@ -6,6 +6,7 @@ import { markdownToPortableText } from './portable.mjs';
 import { buildNewDocument } from './publisher-contract.mjs';
 import type { Doc, Sanity } from './sanity.js';
 import { lintContent } from './lint.js';
+import { PageInsertError, parsePageInserts } from './page-inserts.js';
 
 // JSON comments preserve Studio-only blocks losslessly, including images and sponsors.
 const special = /^<!-- flyball:block (.+) -->$/gm;
@@ -65,15 +66,28 @@ export async function validate(data: Doc, body: string, api: Sanity) {
   const issues: {rule:string; message:string; severity:'ERROR'|'WARN'}[] = [];
   const error = (rule:string, message:string) => issues.push({rule, message, severity:'ERROR'});
   const warn = (rule:string, message:string) => issues.push({rule, message, severity:'WARN'});
-  const fields = (data.sanity_id || data.target_slug) && Array.isArray(data.fields) ? data.fields : undefined;
+  const targeted = Boolean(data.sanity_id || data.target_slug);
+  let inserts: ReturnType<typeof parsePageInserts> = [];
+  try {
+    inserts = parsePageInserts(data.insert);
+    if (inserts.length && !targeted) throw new PageInsertError('PAGE_INSERT_INVALID', 'insert requires sanity_id or target_slug');
+  } catch (e) {
+    if (!(e instanceof PageInsertError)) throw e;
+    error(e.code, e.message);
+  }
+  const fields = targeted && (Array.isArray(data.fields) || data.insert !== undefined)
+    ? (Array.isArray(data.fields) ? data.fields : [])
+    : undefined;
   const checkBody = !fields || fields.includes('richText');
   const selectedBody = checkBody ? body : '';
   const prose = selectedBody.replace(/<!--[^]*?-->/g, ' ').trim();
-  const words = prose.match(/[\p{L}\p{N}]+(?:['’-][\p{L}\p{N}]+)*/gu)?.length || 0;
+  const wordCount = (text: string) => text.match(/[\p{L}\p{N}]+(?:['’-][\p{L}\p{N}]+)*/gu)?.length ?? 0;
+  const words = wordCount(prose);
   let blocks: Doc[] = [];
   if (fields) {
     const allowed = new Set(['title', 'description', 'seoTitle', 'seoDescription', 'richText']);
-    if (!fields.length) error('FIELDS', 'Select at least one field');
+    if (data.fields !== undefined && !Array.isArray(data.fields)) error('FIELDS', 'fields must be a list');
+    if (!fields.length && !inserts.length) error('FIELDS', 'Select at least one field or insert');
     for (const field of fields) {
       if (typeof field !== 'string' || !allowed.has(field)) error('FIELDS', `Field not allowed: ${field}`);
       else if (field !== 'richText' && (typeof data[field] !== 'string' || !data[field].trim())) error('FIELDS', `Missing selected field: ${field}`);
@@ -124,10 +138,16 @@ export async function validate(data: Doc, body: string, api: Sanity) {
     seoDescription: fields.includes('seoDescription') ? data.seoDescription : undefined,
   } : data;
   lintContent(lintData, selectedBody, warn);
+  for (const insert of inserts) {
+    lintContent({ title: insert.title }, insert.body, warn);
+    marked.walkTokens(marked.lexer(insert.body), token => {
+      if (token.type === 'link') links.push(token.href);
+    });
+  }
   const internal = new Set(links.filter(l => l.startsWith('/') && !l.startsWith('//')));
   if (internal.size) {
     const slugs = await api.query<string[]>('*[_type in ["blog","page","breed","organisation","blogIndex","breedIndex","organisationIndex"] && defined(slug.current)].slug.current');
     for (const link of internal) { const path = link.split(/[?#]/)[0].replace(/\/$/, '') || '/'; if (!slugs.some(s => (s.replace(/\/$/, '') || '/') === path)) error('LINK_BROKEN_INTERNAL', `No published document matches ${link}`); }
   }
-  return {issues, wordCount: words, valid: !issues.some(i => i.severity === 'ERROR')};
+  return {issues, wordCount: words + inserts.reduce((total, insert) => total + wordCount(insert.body), 0), valid: !issues.some(i => i.severity === 'ERROR')};
 }

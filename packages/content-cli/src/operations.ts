@@ -1,16 +1,19 @@
 import { unlinkSync, readFileSync } from 'node:fs';
+import { isDeepStrictEqual } from 'node:util';
 import { draftHash, receiptForDocument, receiptPath, type Receipt } from './receipt.js';
 import { JSDOM } from 'jsdom';
 import { deployStatus, dispatchPublish } from './deploy.js';
 export { deployStatus } from './deploy.js';
 import { marked } from 'marked';
-import { client, findDocument, type Doc, type Sanity } from './sanity.js';
+import { client, findDocument, SanityMutationError, type Doc, type Sanity } from './sanity.js';
 import { OverlapError, type Notice } from './overlap/decisions.js';
 import { recordStagedOverlap, requireOverlapReceipt, requireStagedOverlap } from './overlap/receipt.js';
 import { pathFor } from './overlap/retrieval.js';
 import { measurementFixes } from './measurement/errors.js';
 import { registerOutcome } from './measurement/outcomes.js';
 import { makeDocument, readDraft, toMarkdown, validate } from './content.js';
+import { PageInsertError, parsePageInserts } from './page-inserts.js';
+import { VerifyError, verifyPage } from './verify-page.js';
 
 export function publishMutations(draft: Doc, published?: Doc, receipt?: Receipt): Doc[] {
   if (!draft._id?.startsWith('drafts.') || !draft._rev) throw new Error('Draft ID and revision required');
@@ -19,9 +22,19 @@ export function publishMutations(draft: Doc, published?: Doc, receipt?: Receipt)
   const guardField = typeof draft.title === 'string' ? 'title' : typeof draft.name === 'string' ? 'name' : undefined;
   if (!guardField) throw new Error('Draft title or name required for revision guard');
   const fields = Object.fromEntries(Object.entries(draft).filter(([k]) => !k.startsWith('_')));
+  const pageBuilderChange = receipt?.fields.find(change => change.field === 'pageBuilder');
+  if (published && draft._type === 'page' && !pageBuilderChange && !isDeepStrictEqual(draft.pageBuilder, published.pageBuilder)) {
+    throw new PageInsertError('PAGE_INSERT_RECEIPT_REQUIRED', 'Page builder changes need a matching refresh receipt');
+  }
   if (receipt) {
+    if (pageBuilderChange) {
+      if (published?._rev !== receipt.baseRevision || draftHash(draft) !== receipt.draftHash) {
+        throw new PageInsertError('PAGE_INSERT_REVISION_CONFLICT', 'The published page or staged refresh draft has changed');
+      }
+    }
     if (!published || receipt.id !== id || published._id !== id) throw new Error('Receipt does not match published document');
-    const changedOutsideReceipt = Object.keys({...published, ...draft}).filter(k => !k.startsWith('_') && !receipt.fields.some(f => f.field === k) && JSON.stringify(published[k]) !== JSON.stringify(draft[k]));
+    const same = pageBuilderChange ? isDeepStrictEqual : (a: unknown, b: unknown) => JSON.stringify(a) === JSON.stringify(b);
+    const changedOutsideReceipt = Object.keys({...published, ...draft}).filter(k => !k.startsWith('_') && !receipt.fields.some(f => f.field === k) && !same(published[k],draft[k]));
     if (changedOutsideReceipt.length) throw new Error(`Draft has changes outside the refresh fields: ${changedOutsideReceipt.join(', ')}`);
     const set: Doc = {}; const unset: string[] = [];
     for (const {field} of receipt.fields) { if (field in draft) set[field] = draft[field]; else unset.push(field); }
@@ -46,7 +59,7 @@ function overlapOverride(options: OverlapOptions) {
 export async function stage(file:string, dry:boolean, api?:Sanity, options:OverlapOptions = {}) {
   const {data, content, contentHash} = readDraft(file);
   // A refresh or change spec validates in partial mode, so it must never become a new document.
-  if (data.sanity_id || data.target_slug || data.fields !== undefined) throw new StageSpecError('stage creates new posts only; this file is a refresh or change spec');
+  if (data.sanity_id || data.target_slug || data.fields !== undefined || data.insert !== undefined) throw new StageSpecError('stage creates new posts only; this file is a refresh or change spec');
   const override = overlapOverride(options);
   const overlapReceipt = requireOverlapReceipt(contentHash,options.receipt,Boolean(override));
   const evidence = {overlapReceiptOverride:overlapReceipt ? undefined : override};
@@ -76,7 +89,21 @@ export async function publish(slug:string, dry:boolean, file?:string, api?:Sanit
   const mutations = publishMutations(draft, published || undefined, receipt);
   if (dry) return {dryRun:true, draftStatus, mutations,...evidence};
   if (receipt) console.error(`Refresh draft: ${draftStatus}`);
-  const result = await api.mutate(mutations);
+  const pageBuilderChange = receipt?.fields.some(change => change.field === 'pageBuilder');
+  let insertedKeys: Set<string> | undefined;
+  if (pageBuilderChange) {
+    const previousKeys = new Set((published?.pageBuilder ?? []).map((block: Doc) => block._key));
+    insertedKeys = new Set(draft.pageBuilder.map((block: Doc) => block._key).filter((key: string) => !previousKeys.has(key)));
+  }
+  let result: unknown;
+  try { result = await api.mutate(mutations); }
+  catch (error) {
+    if (pageBuilderChange && error instanceof SanityMutationError && error.status === 409) {
+      throw new PageInsertError('PAGE_INSERT_REVISION_CONFLICT', 'Sanity rejected the publish transaction because a revision has changed');
+    }
+    throw error;
+  }
+  // Only after a successful write. A ledger failure is a warning: the publish already happened.
   let outcomeWarning: Notice | undefined;
   try {
     const path = pathFor(draft.slug?.current, draft._type);
@@ -96,17 +123,26 @@ export async function publish(slug:string, dry:boolean, file?:string, api?:Sanit
   try {
     const publishId = dispatchPublish();
     const deploy = await deployStatus(true, 600, publishId);
-    const verification = await verify(slug, api);
-    if (!verification.valid) throw new Error(`Live verification failed: ${JSON.stringify(verification)}`);
+    const verification = draft._type === 'page' ? await verifyPage(draft, fetch, insertedKeys) : await verify(slug, api);
+    if (!verification.valid) {
+      const detail = JSON.stringify(verification);
+      if (draft._type === 'page') throw new VerifyError('VERIFY_PAGE_FAILED', `Sanity publish succeeded, but live page verification failed: ${detail}`);
+      throw new Error(`Live verification failed: ${detail}`);
+    }
     return {dryRun:false,result,draftStatus,deploy,verification,outcomeWarning,...evidence};
-  } catch (error) { throw new Error(`Sanity publish succeeded, but deploy or verification failed: ${(error as Error).message}`); }
+  } catch (error) {
+    if (error instanceof VerifyError && error.code === 'VERIFY_PAGE_FAILED') throw error;
+    throw new Error(`Sanity publish succeeded, but deploy or verification failed: ${(error as Error).message}`);
+  }
 }
-export async function verify(slug:string, api:Sanity = client()) {
-  const doc = await findDocument(api,slug); if (doc._type !== 'blog') throw new Error('verify currently supports blog posts');
+export async function verify(slug:string, api:Sanity = client(), request:typeof fetch = fetch) {
+  const doc = await findDocument(api,slug);
+  if (doc._type === 'page') return verifyPage(doc, request);
+  if (doc._type !== 'blog') throw new VerifyError('VERIFY_UNSUPPORTED_TYPE', `verify does not support Sanity type ${doc._type}`);
   const path = doc.slug?.current; if (typeof path !== 'string' || !path.startsWith('/blog/')) throw new Error('Invalid blog slug');
   const base = 'https://www.flyballhub.com';
   const urls = [base+path, base+'/blog', base+'/sitemap.xml'];
-  const responses = await Promise.all(urls.map(async url => { const response=await fetch(url,{signal:AbortSignal.timeout(20000)}); return {url,status:response.status,body:await response.text()}; }));
+  const responses = await Promise.all(urls.map(async url => { const response=await request(url,{signal:AbortSignal.timeout(20000)}); return {url,status:response.status,body:await response.text()}; }));
   const page = new JSDOM(responses[0].body).window.document;
   const index = new JSDOM(responses[1].body).window.document;
   const checks = {page:responses[0].status === 200, title:(page.querySelector('h1')?.textContent || '').trim() === doc.title, index:responses[1].status === 200 && [...index.querySelectorAll('a[href]')].some(a => new URL(a.getAttribute('href')!,base).pathname.replace(/\/$/,'') === path.replace(/\/$/,'')), sitemap:responses[2].status === 200 && responses[2].body.includes(base+path)};
@@ -187,7 +223,10 @@ export async function linksVerify(input:string, api?:Sanity, options: {evidence?
   const evidence = loadEvidence(options.evidence, on, days);
   const request = options.request || fetch;
   let body:string;
-  if (input.endsWith('.md')) body=readDraft(input).content;
+  if (input.endsWith('.md')) {
+    const draft = readDraft(input);
+    body = [draft.content, ...parsePageInserts(draft.data.insert).map(insert => insert.body)].join('\n\n');
+  }
   else { api ||= client(); const doc=await findDocument(api,input); body=toMarkdown(doc.richText); }
   const links:string[]=[];
   marked.walkTokens(marked.lexer(body), token => {if (token.type === 'link' && /^https?:\/\//i.test(token.href)) links.push(token.href);});
