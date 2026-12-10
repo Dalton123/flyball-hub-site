@@ -24,6 +24,8 @@ coverage
 .wrangler/
 .dev.vars*
 .static-site/
+content-drafts/
+tmp/
 
 # Build Outputs
 .next/
