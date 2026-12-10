@@ -4,7 +4,7 @@ import { homedir } from 'node:os';
 import { join } from 'node:path';
 import { client, type Doc, type Sanity } from './sanity.js';
 
-function key(env: string, path: string): string | undefined {
+export function key(env: string, path: string): string | undefined {
   if (process.env[env]) return process.env[env];
   try { return readFileSync(join(homedir(), '.config', path), 'utf8').trim() || undefined; } catch { return undefined; }
 }

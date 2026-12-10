@@ -5,9 +5,17 @@ import { join } from 'node:path';
 const base = 'https://5dgblz32.api.sanity.io/v2023-01-01/data';
 export type Doc = Record<string, any>;
 export interface Sanity { query<T>(groq: string, params?: Record<string, unknown>, drafts?: boolean): Promise<T>; mutate(mutations: unknown[]): Promise<unknown> }
+const token = () => process.env.SANITY_API_WRITE_TOKEN || process.env.SANITY_API_READ_TOKEN || readFileSync(join(homedir(), '.config/sanity/token'), 'utf8').trim();
+export type Upload = (bytes: Uint8Array, contentType: string, filename: string) => Promise<string>;
+// Uploads an image to the Sanity asset store and returns its asset ID. Identical bytes return the existing asset.
+export const uploadImageAsset: Upload = async (bytes, contentType, filename) => {
+  const res = await fetch(`${base.replace('/data', '')}/assets/images/production?filename=${encodeURIComponent(filename)}`, { method: 'POST', headers: { Authorization: `Bearer ${token()}`, 'Content-Type': contentType }, body: new Uint8Array(bytes), signal: AbortSignal.timeout(60000) });
+  if (!res.ok) throw new Error(`Sanity image upload failed: HTTP ${res.status}: ${await res.text()}`);
+  return ((await res.json()) as {document:{_id:string}}).document._id;
+};
 export function client(): Sanity {
-  const token = process.env.SANITY_API_WRITE_TOKEN || process.env.SANITY_API_READ_TOKEN || readFileSync(join(homedir(), '.config/sanity/token'), 'utf8').trim();
-  const headers = { Authorization: `Bearer ${token}`, 'Content-Type': 'application/json' };
+  const tokenValue = token();
+  const headers = { Authorization: `Bearer ${tokenValue}`, 'Content-Type': 'application/json' };
   return {
     async query<T>(groq: string, params: Record<string, unknown> = {}, drafts = false): Promise<T> {
       const url = new URL(`${base}/query/production`);
