@@ -6,8 +6,11 @@ import { deployStatus, dispatchPublish } from './deploy.js';
 export { deployStatus } from './deploy.js';
 import { marked } from 'marked';
 import { client, findDocument, SanityMutationError, type Doc, type Sanity } from './sanity.js';
-import { OverlapError } from './overlap/decisions.js';
+import { OverlapError, type Notice } from './overlap/decisions.js';
 import { recordStagedOverlap, requireOverlapReceipt, requireStagedOverlap } from './overlap/receipt.js';
+import { pathFor } from './overlap/retrieval.js';
+import { measurementFixes } from './measurement/errors.js';
+import { registerOutcome } from './measurement/outcomes.js';
 import { makeDocument, readDraft, toMarkdown, validate } from './content.js';
 import { PageInsertError, parsePageInserts } from './page-inserts.js';
 import { VerifyError, verifyPage } from './verify-page.js';
@@ -100,6 +103,19 @@ export async function publish(slug:string, dry:boolean, file?:string, api?:Sanit
     }
     throw error;
   }
+  // Only after a successful write. A ledger failure is a warning: the publish already happened.
+  let outcomeWarning: Notice | undefined;
+  try {
+    const path = pathFor(draft.slug?.current, draft._type);
+    if (!path) throw new Error('Missing published path');
+    await registerOutcome(path, new Date(), published ? 'refresh' : 'publish');
+  } catch {
+    outcomeWarning = {
+      code:'OUTCOMES_REGISTRATION_FAILED', severity:'warning', next:measurementFixes.OUTCOMES_REGISTRATION_FAILED,
+      message:'Sanity published successfully, but the publication could not be saved to the outcomes ledger.',
+    };
+    console.warn(`${outcomeWarning.code}: ${outcomeWarning.message}`);
+  }
   if (receipt) {
     try { unlinkSync(receiptPath(receipt.slug)); }
     catch (error) { throw new Error(`Sanity publish succeeded, but receipt removal failed; inspect the published document before retrying: ${(error as Error).message}`); }
@@ -113,7 +129,7 @@ export async function publish(slug:string, dry:boolean, file?:string, api?:Sanit
       if (draft._type === 'page') throw new VerifyError('VERIFY_PAGE_FAILED', `Sanity publish succeeded, but live page verification failed: ${detail}`);
       throw new Error(`Live verification failed: ${detail}`);
     }
-    return {dryRun:false,result,draftStatus,deploy,verification,...evidence};
+    return {dryRun:false,result,draftStatus,deploy,verification,outcomeWarning,...evidence};
   } catch (error) {
     if (error instanceof VerifyError && error.code === 'VERIFY_PAGE_FAILED') throw error;
     throw new Error(`Sanity publish succeeded, but deploy or verification failed: ${(error as Error).message}`);
