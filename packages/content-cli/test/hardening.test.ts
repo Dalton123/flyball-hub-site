@@ -61,7 +61,10 @@ test('a separate richText spec accepts a checked inline image and reports its po
 
   const { content } = readDraft(originalFile);
   const refreshApi: Sanity = {
-    async query<T>(query: string) { return (query.includes('slug.current') ? [{ ...live, richText: liveBlocks }] : null) as T; },
+    async query<T>(query: string) {
+      if (query.includes('sanity.imageAsset')) return [assetRef] as T;
+      return (query.includes('slug.current') ? [{ ...live, richText: liveBlocks }] : null) as T;
+    },
     async mutate() { assert.fail('dry run attempted a write'); },
   };
   writeFileSync(refreshFile, matter.stringify(content, { ...richTextSpec, title: 'Different title' }));
@@ -92,7 +95,7 @@ test('refresh refuses a new image reusing an existing image block key', () => {
   assert.throws(() => replaceBody([image], [image, { ...image, asset: reference(imageAsset('b')) }]), protectedBlocksError);
 });
 
-for (const [label, alt] of [['missing', undefined], ['blank', '  ']] as const) {
+for (const [label, alt] of [['missing', undefined], ['blank', '  '], ['zero-width', '\u200b']] as const) {
   test(`refresh refuses a new image with ${label} alt text`, () => {
     assert.throws(() => replaceBody([], [{ ...image, alt }]), /New inline image requires alt text/);
   });
@@ -111,7 +114,75 @@ test('refresh refuses a new reference in an ordinary text block', () => {
 
 test('refresh refuses a second reference hidden inside a new image asset', () => {
   const asset = { ...image.asset, related: reference('blog-1') };
-  assert.throws(() => replaceBody([], [{ ...image, asset }]), protectedRefsError);
+  assert.throws(() => replaceBody([], [{ ...image, asset }]), /New inline image requires a Sanity image asset reference/);
+});
+
+const newImage = { _type: 'image', _key: 'new-photo', asset: reference(imageAsset('c')), alt: 'Dog with a ball', caption: 'Photographer / Pexels' };
+
+test('refresh accepts a new image with exactly the fields images use writes', () => {
+  const result = replaceBody([sponsor], [sponsor, newImage]);
+  assert.deepEqual(result.addedImages, [{ assetRef: newImage.asset._ref, after: { index: 0, key: 'sponsor', type: 'sponsorPlacement' } }]);
+});
+
+for (const [label, extra] of [
+  ['an affiliate link', { link: 'https://www.amazon.co.uk/dp/B000?tag=x-21' }],
+  ['mark definitions', { markDefs: [{ _key: 'm', customLink: { isAffiliate: true } }] }],
+  ['a smuggled reference', { smuggled: reference('sponsor-1') }],
+  ['a crop', { crop: { top: 0 } }],
+] as const) {
+  test(`refresh refuses a new image carrying ${label}`, () => {
+    assert.throws(() => replaceBody([], [{ ...newImage, ...extra }]), /fields other than/);
+  });
+}
+
+for (const [label, asset] of [
+  ['weak', { ...reference(imageAsset('c')), _weak: true }],
+  ['cross-dataset', { ...reference(imageAsset('c')), _dataset: 'other' }],
+  ['non-reference', { _type: 'image', _ref: imageAsset('c') }],
+] as const) {
+  test(`refresh refuses a new image with a ${label} asset`, () => {
+    assert.throws(() => replaceBody([], [{ ...newImage, asset }]), /New inline image requires a Sanity image asset reference/);
+  });
+}
+
+test('refresh refuses a reference moved from a removed text block into a new image', () => {
+  const [paragraph] = toBlocks('Keep sessions short.');
+  const withRef = { ...paragraph, related: reference('sponsor-1') };
+  assert.throws(() => replaceBody([withRef], [{ ...newImage, smuggled: reference('sponsor-1') }]), /fields other than/);
+});
+
+test('refresh refuses a new non-image custom block with a fresh key', () => {
+  const fresh = { _type: 'callout', _key: 'fresh', asset: reference(imageAsset('c')), alt: 'x' };
+  assert.throws(() => replaceBody([], [fresh]), protectedBlocksError);
+});
+
+test('refresh refuses a new image without a _key', () => {
+  const { _key, ...keyless } = newImage;
+  assert.throws(() => replaceBody([], [keyless]), /unique _key/);
+});
+
+test('refresh refuses two new images sharing a _key', () => {
+  assert.throws(() => replaceBody([], [newImage, { ...newImage, asset: reference(imageAsset('d')) }]), /unique _key/);
+});
+
+test('refresh refuses a new image whose _key matches a new text block', () => {
+  const [paragraph] = toBlocks('Keep sessions short.');
+  assert.throws(() => replaceBody([], [{ ...paragraph, _key: newImage._key }, newImage]), /unique _key/);
+});
+
+test('refresh refuses a new image whose asset is missing from Sanity', async t => {
+  const dir = mkdtempSync(join(tmpdir(), 'refresh-missing-'));
+  t.after(() => rmSync(dir, { recursive: true, force: true }));
+  const file = join(dir, 'spec.md');
+  writeFileSync(file, matter.stringify(blockComments([sponsor, newImage]), richTextSpec));
+  const mock: Sanity = {
+    async query<T>(query: string) {
+      if (query.includes('sanity.imageAsset')) return [] as T;
+      return (query.includes('slug.current') ? [{ ...live, richText: [sponsor] }] : null) as T;
+    },
+    async mutate() { assert.fail('refresh wrote with a missing asset'); },
+  };
+  await assert.rejects(refresh(file, true, mock), /asset not found in Sanity/);
 });
 
 test('refresh refuses to reorder existing references across ordinary text blocks', () => {
