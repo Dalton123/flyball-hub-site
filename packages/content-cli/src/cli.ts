@@ -12,7 +12,12 @@ import { refresh } from './refresh.js';
 import { PageInsertError, pageInsertFixes } from './page-inserts.js';
 import { VerifyError, verifyFixes } from './verify-page.js';
 import { pickImages } from './images.js';
-import { useImage } from './upload.js';
+import { headingFixes, ImageHeadingError, imageLayout } from './image-layout.js';
+import { findImageGaps, imageLintFixes } from './lint.js';
+import { imageJudgeFixes, judgeImages } from './image-judge.js';
+import { imageUseWarnings, useImage } from './upload.js';
+import { candidateFixes, recordImageCandidate } from './image-candidate.js';
+import { ImageSafetyError, imageSafetyFixes } from './image-source.js';
 import { deployStatus, diff, EvidenceError, linksVerify, publish, stage, validateFile, verify } from './operations.js';
 
 type Handler = (args:string[],flags:Set<string>, options:Record<string,string>) => Promise<unknown>;
@@ -45,6 +50,14 @@ const measurementWarnings: Record<string, (keyof typeof measurementFixes)[]> = {
   outcomes:['OUTCOMES_REFRESH_UNMATCHED', 'OUTCOMES_PATH_NOT_LIVE'],
   'outcomes collect':['GA4_UNAVAILABLE', 'OUTCOMES_REFRESH_UNMATCHED', 'OUTCOMES_PATH_NOT_LIVE', 'OUTCOMES_GSC_NOT_FINAL'],
 };
+const imageGapFixes = {
+  IMAGE_GAP_NO_ANCHOR: 'Keep the approved wording and carry the gap forward to the next drafting pass.',
+};
+const imageUseFixes = {
+  ...imageSafetyFixes,
+  IMAGE_USE_FAILED: 'Check the image source and inspect Sanity state before retrying.',
+  ...headingFixes,
+};
 export const commands: Record<string,Handler> = {
   ...planningCommands,
   async demand(args, flags, opts) {
@@ -69,19 +82,62 @@ export const commands: Record<string,Handler> = {
   async help() { return {commands: help}; },
   async refresh(args,flags) { return refresh(required(args[0],'file'), flags.has('--dry-run')); },
   async 'images pick'(_args,_flags,opts) { return pickImages(required(opts['--query'],'query'), (opts['--tags'] || '').split(',').filter(Boolean)); },
-  async 'images use'(args,flags,opts) { return useImage(required(args[0],'file'), required(args[1],'source: Sanity asset ID, Pexels page, image URL or file'), {alt: required(opts['--alt'],'--alt'), credit: opts['--credit'], dryRun: flags.has('--dry-run')}); },
+  async 'images use'(args,flags,opts) {
+    const {legacyHero, ...data} = await useImage(required(args[0],'file'), required(args[1],'source'),
+      {alt:required(opts['--alt'],'--alt'), credit:opts['--credit'], dryRun:flags.has('--dry-run'), after:opts['--after']});
+    const notices: Notice[] = legacyHero ? [{
+      code:'IMAGE_HERO_UNCHECKED', severity:'warning', message:'The hero image has no recorded relevance check.',
+      next:imageUseWarnings.IMAGE_HERO_UNCHECKED,
+    }] : [];
+    return new CommandOutput(data, notices);
+  },
+  async 'images candidate add'(args,_flags,opts) {
+    const data = await recordImageCandidate(required(args[0],'file'), required(args[1],'source'), {
+      alt:required(opts['--alt'],'--alt'), after:opts['--after'], credit:opts['--credit'], licence:opts['--licence'],
+    });
+    if (data.status === 'recorded') return data;
+    if (data.status === 'off_topic') return new CommandOutput(data, [], {
+      code:'IMAGE_OFF_TOPIC', message:`Jev judged this candidate ${data.checked.result}.`, next:candidateFixes.IMAGE_OFF_TOPIC,
+    });
+    const warning = {
+      code:'IMAGE_RELEVANCE_UNAVAILABLE', severity:'warning' as const,
+      message:'Jev could not confirm image relevance.', next:candidateFixes.IMAGE_RELEVANCE_UNAVAILABLE,
+    };
+    return new CommandOutput(data, [warning], warning);
+  },
+  async 'images gaps'(args) {
+    const {data, content} = readDraft(required(args[0], 'file'));
+    const gaps = findImageGaps(imageLayout(data, content));
+    const notices = gaps.some(gap => gap.after === null) ? [{
+      code: 'IMAGE_GAP_NO_ANCHOR', severity: 'warning' as const,
+      message: 'An image gap has no safe placement at an existing heading.',
+      next: imageGapFixes.IMAGE_GAP_NO_ANCHOR,
+    }] : [];
+    return new CommandOutput({gaps}, notices);
+  },
+  async 'images judge'(args) {
+    const {data, content} = readDraft(required(args[0], 'file'));
+    const result = await judgeImages(data, content);
+    return new CommandOutput(result.data, result.notices);
+  },
   async search(args) { const q=required(args[0],'query'); return {documents:await client().query('*[_type in ["blog","breed","page","organisation"] && (title match $query || name match $query || description match $query || slug.current match $query)]{_id,_type,title,name,description,slug} | order(_type asc)',{query:`*${q}*`})}; },
   async get(args,flags) { const doc=await findDocument(client(),required(args[0],'slug or ID')); return flags.has('--markdown') ? {document:doc,markdown:toMarkdown(doc.richText)} : {document:doc}; },
   async validate(args,_flags,opts) {
     const file = required(args[0],'file');
     const draft = readDraft(file);
     const result = await validateFile(file,undefined,draft);
+    const imageNotices = result.issues.flatMap(({rule, message, severity}): Notice[] => {
+      const next = imageLintFixes[rule as keyof typeof imageLintFixes];
+      return severity === 'WARN' && next ? [{code:rule, message, severity:'warning', next}] : [];
+    });
     if (!result.valid) {
       const insertError = result.issues.find(issue => issue.rule === 'PAGE_INSERT_INVALID');
-      if (insertError) throw new ResultError(insertError.message, result, 'PAGE_INSERT_INVALID');
-      throw new ResultError('Validation failed',result);
+      const failure = insertError
+        ? {code:insertError.rule, message:insertError.message, next:pageInsertFixes.PAGE_INSERT_INVALID}
+        : {code:'VALIDATION_FAILED', message:'Validation failed', next:'Fix the reported validation errors and retry.'};
+      return new CommandOutput(result, imageNotices, failure);
     }
-    const notices = offlineOverlap(file,overlapOptions(opts),draft);
+    const notices = [...offlineOverlap(file,overlapOptions(opts),draft), ...imageNotices];
     if (!draft.data.sanity_id && !draft.data.target_slug) {
       try { requireOverlapReceipt(draft.contentHash,opts['--receipt']); }
       catch (error) {
@@ -117,7 +173,11 @@ export const commands: Record<string,Handler> = {
 const help = [
   ['help','List commands','[--json]','none'], ['search','Find documents','<query>','none'], ['get','Read a document','<slug|id> [--markdown]','none'],
   ['validate','Validate a draft','<file> [--receipt dir] [--gsc file] [--plan file]','none'], ['links verify','Verify links and stock','<file|slug> [--evidence file.json] [--on YYYY-MM-DD] [--days N]','none'],
-  ['images pick','Find image candidates','--query text [--tags tags]','none'], ['images use','Attach a licensed image','<file> <source> --alt text [--credit text] [--dry-run]','Sanity write and vault write'],
+  ['images pick','Find image candidates','--query text [--tags tags]','none'],
+  ['images gaps','Find stretches without images','<file>','none'],
+  ['images candidate add','Check and record an image during drafting','<file> <source> --alt text [--after heading] [--credit text] [--licence text]','Jev usage ledger and draft frontmatter write on acceptance'],
+  ['images use','Attach a licensed hero or inline image','<file> <source> --alt text [--credit text] [--after heading] [--dry-run]','Sanity asset and draft writes; none with --dry-run or already_present'],
+  ['images judge','Score visual rhythm from an anonymised outline','<file>','One Jev score request and local usage ledger write when configured'],
   ['refresh','Stage field updates and page-builder inserts','<file> [--dry-run]','Sanity draft and local receipt; none with --dry-run or already_applied'], ['stage','Create a new draft','<file> [--dry-run] [--receipt dir] [--no-overlap-receipt --reason text]','Sanity draft + local receipt binding; none with --dry-run'], ['diff','Compare a draft','<file>','none'],
   ['preview','Report preview availability','','none'], ['publish','Publish and deploy','<slug> [--file file] [--dry-run] [--receipt dir] [--no-overlap-receipt --reason text]','Sanity write, local outcomes ledger write and deploy'],
   ['deploy-status','Check deployment','[--wait] [--timeout seconds]','none'], ['verify','Verify live blog or page','<slug|id>','none'],
@@ -138,9 +198,14 @@ const help = [
     : ['validate','links verify'].includes(command) ? ['PAGE_INSERT_INVALID'] : [];
   const commandVerifyCodes: (keyof typeof verifyFixes)[] = command === 'verify' ? Object.keys(verifyFixes) as (keyof typeof verifyFixes)[]
     : command === 'publish' ? ['VERIFY_PAGE_FAILED'] : [];
-  const warningCodes = measurementWarnings[command] ?? [];
+  const candidateWarnings = {IMAGE_RELEVANCE_UNAVAILABLE:candidateFixes.IMAGE_RELEVANCE_UNAVAILABLE};
+  const imageWarnings = command === 'validate' ? imageLintFixes : command === 'images gaps' ? imageGapFixes
+    : command === 'images judge' ? imageJudgeFixes : command === 'images use' ? imageUseWarnings
+    : command === 'images candidate add' ? candidateWarnings : {};
+  const warningCodes = [...(measurementWarnings[command] ?? []), ...Object.keys(imageWarnings)];
   const errorCodes = ['COMMAND_FAILED', 'INVALID_ARGUMENT', ...overlapCodes, ...(measurementErrors[command] ?? []), ...pageCodes, ...commandVerifyCodes,
-    ...(command === 'images use' ? ['IMAGE_UNSAFE','IMAGE_USE_FAILED'] : []),
+    ...(command === 'images use' ? Object.keys(imageUseFixes) : []),
+    ...(command === 'images candidate add' ? [...Object.keys(imageSafetyFixes), ...Object.keys(headingFixes), ...Object.keys(candidateFixes)] : []),
     ...(command === 'stage' ? ['STAGE_REFRESH_SPEC'] : []),
     ...(command === 'validate' ? ['VALIDATION_FAILED'] : []),
     ...(command === 'links verify' ? ['LINKS_INVALID','EVIDENCE_INVALID'] : []),
@@ -149,6 +214,10 @@ const help = [
   const inputs: Record<string,string[]> = {
     overlap:['draft or title/query','published Sanity pages','GSC audit cache','optional plan','receipt cache'],
     validate:['draft','published link targets','overlap receipt','optional plan and GSC cache'],
+    'images gaps':['draft'],
+    'images use':['draft','licensed image source','alt text','checked candidate for inline placement'],
+    'images candidate add':['draft','Sanity asset ID or Pexels or Unsplash source','alt text','Jev credential','optional credit, licence and insertion heading'],
+    'images judge':['draft','optional Jev credential'],
     stage:['draft','Sanity draft and published state','overlap receipt'],
     refresh:['refresh spec with fields and/or insert list','published Sanity revision and page-builder anchor keys'],
     publish:['Sanity draft and published state','stage or refresh receipt'],
@@ -162,6 +231,10 @@ const help = [
   };
   const schemas: Record<string,string> = {
     overlap:'{candidate, judgements[], gsc, receipt, cached} or {pairs[], gscFile} in site mode',
+    'images gaps':'{gaps: [{after, position, startHeading, endHeading, wordCount, productRun, productCount, query}]}',
+    'images use':'{file, assetId, alt, credit}, plus after, position and status for inline images and wouldUpload for dry runs',
+    'images candidate add':'{status, file, source, checked, candidate} on acceptance; checked may be null on refusal',
+    'images judge':'{score, probabilities, model, weakestSpots[]}; score, probabilities and model are null when Jev is unavailable',
     refresh:'field diff and draft for a dry run; page insert reports include status (planned, staged or already_applied), ordered block keys and inserted blocks',
     verify:'{valid, checks, urls}; pages check the live heading, SEO title and description, canonical, sitemap and rendered text blocks',
     demand:'{periods, rowCounts, method, nearPageOne[], decaying[], refreshCandidates[], competingPages[], unmatchedPlanSlots[], unknownDemand[], unknownDemandCount}',
@@ -173,7 +246,10 @@ const help = [
     command,purpose,arguments:arguments_,sideEffects,inputs:inputs[command] ?? [],errorCodes,warningCodes,
     outputSchema:{ok:'boolean',code:'string or null',data:dataSchema,warnings:'notice[]',next:'string[]',error:'legacy error object or null'},
     fixes:{
-      ...Object.fromEntries([...(measurementErrors[command] ?? []), ...warningCodes].map(code => [code, measurementFixes[code]])),
+      ...Object.fromEntries([...(measurementErrors[command] ?? []), ...(measurementWarnings[command] ?? [])].map(code => [code, measurementFixes[code]])),
+      ...imageWarnings,
+      ...(command === 'images use' ? imageUseFixes : {}),
+      ...(command === 'images candidate add' ? {...imageSafetyFixes, ...headingFixes, ...candidateFixes} : {}),
       ...Object.fromEntries([...overlapCodes,...(command === 'validate' ? ['POSSIBLE_OVERLAP'] : [])]
         .map(code => [code,overlapFixes[code as keyof typeof overlapFixes]])),
       ...Object.fromEntries(pageCodes.map(code => [code,pageInsertFixes[code]])),
@@ -185,7 +261,7 @@ class ResultError extends Error {
   constructor(message:string, public data:unknown, public code?:keyof typeof verifyFixes | 'PAGE_INSERT_INVALID') { super(message); }
   get next() { return this.code === 'PAGE_INSERT_INVALID' ? pageInsertFixes[this.code] : this.code && verifyFixes[this.code]; }
 }
-const valueOptions = new Set(['--file','--timeout','--query','--tags','--alt','--credit','--evidence','--on','--days','--title','--gsc','--plan','--receipt','--reason','--dir','--since','--backfill']);
+const valueOptions = new Set(['--file','--timeout','--query','--tags','--alt','--credit','--licence','--after','--evidence','--on','--days','--title','--gsc','--plan','--receipt','--reason','--dir','--since','--backfill']);
 const booleanFlags = new Set(['--json','--dry-run','--markdown','--wait','--site','--no-overlap-receipt','--due']);
 function parseArgs(argv: string[]) {
   const flags = new Set<string>();
@@ -204,6 +280,7 @@ function parseArgs(argv: string[]) {
   }
   let name = positional.shift() || '';
   if (name === 'links' || name === 'images') name = `${name} ${positional.shift() || ''}`.trim();
+  if (name === 'images candidate' && positional[0] === 'add') name = `${name} ${positional.shift()}`;
   if (name === 'outcomes' && (positional[0] === 'collect' || positional[0] === 'report')) name = `${name} ${positional.shift()}`;
   return { name, positional, flags, options, argumentError };
 }
@@ -239,9 +316,9 @@ function print(result: unknown, flags: Set<string>) {
 
 main().catch((e:Error & {code?:string;next?:string}) => {
   const name = args.name === 'plan' && args.positional[0] ? `plan ${args.positional[0]}` : args.name || null;
-  const code=(e instanceof MeasurementError || e instanceof OverlapError || e instanceof PageInsertError || e instanceof VerifyError || e instanceof ResultError ||
-    e.code === 'IMAGE_UNSAFE' || e.code === 'STAGE_REFRESH_SPEC' ? e.code : undefined) || (e instanceof ResultError && name === 'validate' ? 'VALIDATION_FAILED' : e instanceof ResultError && name === 'links verify' ? 'LINKS_INVALID' : /^(Missing |Unknown option|Unknown command|Invalid (overlap|measurement) arguments)/.test(e.message) ? 'INVALID_ARGUMENT' : name === 'refresh' ? 'REFRESH_FAILED' : name === 'plan bump' ? 'PLAN_BUMP_FAILED' : name === 'images use' ? 'IMAGE_USE_FAILED' : e instanceof EvidenceError ? 'EVIDENCE_INVALID' : 'COMMAND_FAILED');
-  const next=e.next || (code === 'VALIDATION_FAILED' ? 'Fix the reported validation errors and retry.' : code === 'LINKS_INVALID' ? 'Fix failed links or supply current supporting evidence.' : code === 'INVALID_ARGUMENT' ? 'Run help --json and correct the arguments.' : code === 'REFRESH_FAILED' ? 'Correct the refresh spec or inspect Sanity state before retrying.' : code === 'PLAN_BUMP_FAILED' ? 'Correct the slot or supply sufficient event evidence.' : code === 'IMAGE_USE_FAILED' ? 'Check the image source and inspect Sanity state before retrying.' : code === 'EVIDENCE_INVALID' ? 'Check the evidence file, date and freshness options.' : 'Inspect the error and correct the input or environment.');
+  const code=(e instanceof MeasurementError || e instanceof OverlapError || e instanceof PageInsertError || e instanceof VerifyError || e instanceof ResultError || e instanceof ImageHeadingError || e instanceof ImageSafetyError ||
+     e.code === 'STAGE_REFRESH_SPEC' ? e.code : undefined) || (e instanceof ResultError && name === 'links verify' ? 'LINKS_INVALID' : /^(Missing |Unknown option|Unknown command|Invalid (overlap|measurement) arguments)/.test(e.message) ? 'INVALID_ARGUMENT' : name === 'refresh' ? 'REFRESH_FAILED' : name === 'plan bump' ? 'PLAN_BUMP_FAILED' : name === 'images use' ? 'IMAGE_USE_FAILED' : e instanceof EvidenceError ? 'EVIDENCE_INVALID' : 'COMMAND_FAILED');
+  const next=e.next || (code === 'LINKS_INVALID' ? 'Fix failed links or supply current supporting evidence.' : code === 'INVALID_ARGUMENT' ? 'Run help --json and correct the arguments.' : code === 'REFRESH_FAILED' ? 'Correct the refresh spec or inspect Sanity state before retrying.' : code === 'PLAN_BUMP_FAILED' ? 'Correct the slot or supply sufficient event evidence.' : code === 'IMAGE_USE_FAILED' ? imageUseFixes.IMAGE_USE_FAILED : code === 'EVIDENCE_INVALID' ? 'Check the evidence file, date and freshness options.' : 'Inspect the error and correct the input or environment.');
   print({ok:false,command:name,code,data:e instanceof ResultError?e.data:null,warnings:[],next:[next],error:{code,message:e.message,next}}, args.flags);
   process.exitCode=1;
 });

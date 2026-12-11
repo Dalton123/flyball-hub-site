@@ -1,6 +1,7 @@
 // Draft-time versions of the squirrelscan rules that fire on live Flyball Hub posts.
 // Each check is a warning: the publish operator judges them, they never block on their own.
 import { marked } from 'marked';
+import { blockComment, describeGap, imageLayout, productStretches, spacingStretches, type Layout } from './image-layout.js';
 
 type Warn = (rule: string, message: string) => void;
 type Data = Record<string, any>;
@@ -10,6 +11,19 @@ const TITLE_MAX = 75; // squirrel core/meta-title
 const DESCRIPTION_RANGE = [70, 160]; // squirrel core/meta-description
 const DENSITY_MAX = 0.03; // squirrel content/keyword-stuffing flagged 3.3% and up
 const ANSWER_WORDS_MAX = 60;
+const IMAGE_SPACING_BODY_MIN = 600;
+const IMAGE_SPACING_WORDS_MAX = 400;
+const PRODUCT_RUN_MIN = 3;
+
+export const imageLintFixes = {
+  IMAGE_SPACING: 'During drafting, run images gaps and record a checked inline candidate with images candidate add.',
+  PRODUCT_RUN_NO_IMAGE: 'During drafting, use images gaps and record a checked inline candidate with images candidate add for a break between products.',
+};
+
+export function findImageGaps(layout: Layout) {
+  const spacing = layout.wordCount > IMAGE_SPACING_BODY_MIN ? spacingStretches(layout, IMAGE_SPACING_WORDS_MAX) : [];
+  return [...spacing, ...productStretches(layout, PRODUCT_RUN_MIN)].map(stretch => describeGap(layout, stretch));
+}
 // Mirror the editorial list in the content vault so validation works without it.
 const AI_WORDS = /\b(?:delve|crucial|comprehensive|leverage|robust|utilize|facilitate|enhance|streamline|pivotal|in conclusion|it['’]s important to note|whether you['’]re a beginner or expert|in today['’]s fast-paced world|let['’]s dive in|without further ado)\b/gi;
 
@@ -34,7 +48,7 @@ export function headingSlug(text: string): string {
 const plain = (s: string) => s.replace(/!?\[([^\]]*)\]\([^)]*\)/g, '$1').replace(/[*_`~]/g, '').trim();
 
 export function lintContent(data: Data, body: string, warn: Warn): void {
-  const specials = [...body.matchAll(/^<!-- flyball:block (.+) -->$/gm)].map(m => { try { return JSON.parse(m[1]); } catch { return null; } }).filter(Boolean);
+  const specials = [...body.matchAll(blockComment)].map(m => { try { return JSON.parse(m[1]); } catch { return null; } }).filter(Boolean);
   const clean = body.replace(/<!--[^]*?-->/g, '');
   const tokens = marked.lexer(clean);
   const headings = tokens.filter((t): t is any => t.type === 'heading').map(t => plain(t.text));
@@ -93,6 +107,16 @@ export function lintContent(data: Data, body: string, warn: Warn): void {
   for (const l of internal) {
     const [path, frag] = l.href.split('#');
     if (frag && (!path || path === own) && !ids.has(frag)) warn('BROKEN_ANCHOR', `#${frag} matches no heading in this post`);
+  }
+
+  if (!data.type || data.type === 'blog') {
+    for (const gap of findImageGaps(imageLayout(data, body))) {
+      if (gap.productRun) {
+        warn('PRODUCT_RUN_NO_IMAGE', `"${gap.startHeading}" through "${gap.endHeading}": ${gap.productCount} consecutive product sections without an image`);
+      } else {
+        warn('IMAGE_SPACING', `"${gap.startHeading}": ${gap.wordCount} body words without an image`);
+      }
+    }
   }
 
   // a11y/image-redundant-alt

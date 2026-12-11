@@ -6,23 +6,26 @@ import { markdownToPortableText } from './portable.mjs';
 import { buildNewDocument } from './publisher-contract.mjs';
 import type { Doc, Sanity } from './sanity.js';
 import { lintContent } from './lint.js';
+import { affiliateLink, blockComment } from './image-layout.js';
 import { PageInsertError, parsePageInserts } from './page-inserts.js';
 
 // JSON comments preserve Studio-only blocks losslessly, including images and sponsors.
-const special = /^<!-- flyball:block (.+) -->$/gm;
 export function toBlocks(body: string): Doc[] {
   const result: Doc[] = []; let start = 0;
-  for (const match of body.matchAll(special)) {
+  const comments = [...body.matchAll(blockComment)];
+  // Markdown reference links can cross an inline image or another Studio block.
+  const links = comments.length ? marked.lexer(body).links : undefined;
+  for (const match of comments) {
     const segment = body.slice(start, match.index);
     if (/!\[[^\]]*\]\(/.test(segment)) throw new Error('Markdown images need a Sanity asset reference: use a flyball:block image or add the image in Studio');
-    result.push(...markdownToPortableText(segment));
+    result.push(...markdownToPortableText(segment, links));
     const block = JSON.parse(match[1]);
     if (!block || typeof block !== 'object' || typeof block._type !== 'string') throw new Error('Invalid flyball:block');
     result.push(block); start = match.index! + match[0].length;
   }
   const tail = body.slice(start);
   if (/!\[[^\]]*\]\(/.test(tail)) throw new Error('Markdown images need a Sanity asset reference: use a flyball:block image or add the image in Studio');
-  result.push(...markdownToPortableText(tail));
+  result.push(...markdownToPortableText(tail, links));
   return result;
 }
 export function toMarkdown(blocks: Doc[] = []): string {
@@ -128,18 +131,20 @@ export async function validate(data: Doc, body: string, api: Sanity) {
       if (mark.customLink?.isAffiliate) annotatedAffiliate = true;
     }
   }
-  if (checkBody && (data.contains_affiliates || annotatedAffiliate || links.some(l => /amazon\.|amzn\.|awin1?\.com/i.test(l)))) {
+  if (checkBody && (data.contains_affiliates || annotatedAffiliate || links.some(l => affiliateLink.test(l)))) {
     if (!/affiliate|commission/i.test(prose)) error('AFFILIATE_DISCLOSURE', 'Affiliate disclosure required');
     else if (!/affiliate links?|commission|amazon associate/i.test(prose.split(/\r?\n/).at(-1) || '')) error('AFFILIATE_DISCLOSURE_END', 'Affiliate posts must end with the disclosure line');
   }
   const lintData = fields ? {
     slug: data.slug || data.target_slug,
+    type: data.type,
+    contains_affiliates: data.contains_affiliates,
     seoTitle: fields.includes('seoTitle') ? data.seoTitle : undefined,
     seoDescription: fields.includes('seoDescription') ? data.seoDescription : undefined,
   } : data;
   lintContent(lintData, selectedBody, warn);
   for (const insert of inserts) {
-    lintContent({ title: insert.title }, insert.body, warn);
+    lintContent({ title: insert.title, type: 'page' }, insert.body, warn);
     marked.walkTokens(marked.lexer(insert.body), token => {
       if (token.type === 'link') links.push(token.href);
     });

@@ -127,9 +127,13 @@ function htmlTokensToPortableText(tokens) {
  * the Flyball Hub Sanity schema and frontend both support `_type: "table"`.
  * Split top-level Marked table tokens out and convert them to native Sanity
  * table/tableRow blocks while preserving their position among text blocks.
+ * @param {string} markdown
+ * @param {import('marked').Links} [links]
  */
-export function markdownToPortableText(markdown) {
-  const tokens = marked.lexer(markdown);
+export function markdownToPortableText(markdown, links) {
+  const lexer = new marked.Lexer();
+  Object.assign(lexer.tokens.links, links);
+  const tokens = lexer.lex(markdown);
   const blocks = [];
   let htmlTokens = [];
 
