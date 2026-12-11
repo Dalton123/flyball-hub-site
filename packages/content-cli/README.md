@@ -37,7 +37,7 @@ At publish time, attach only the recorded sources with their recorded alt text a
 node packages/content-cli/bin/flyball.js images use draft.md "<recorded source>" --alt "<recorded alt>" --after "<recorded heading>" --dry-run --json
 ```
 
-With authorisation, repeat without `--dry-run` to write the image block with its credit caption. Inline use requires a matching on-topic candidate and verifies the bytes of recorded stock images. Repeating the operation under the same heading returns `already_present`. Stage with an overlap receipt that matches the final draft.
+With authorisation, repeat without `--dry-run` to write the image block with its credit caption. Inline use requires a matching on-topic candidate and verifies the bytes of recorded stock images. Repeating the operation under the same heading returns `already_present`. For a new post, stage with an overlap receipt that matches the final draft. For a published post, use a [rich-text refresh spec](#add-inline-images-to-a-published-post).
 
 ## Check for overlapping intent
 
@@ -64,7 +64,24 @@ seoTitle: "Reviewed replacement title"
 ---
 ```
 
-Editorial metadata such as `slug`, `image_candidates`, `sponsor_card`, `draft_review` and `sources` can remain in the frontmatter; unselected content fields are rejected. `validate` checks the selected fields for refreshes and change specs. It lints selected `seoTitle` and `seoDescription` values. When `richText` is selected, validation checks for an H2, the 1,500-word minimum for guides, affiliate disclosure, broken internal links and image alt text. The ordinary 600-word warning and new-post hero and author checks apply to full drafts. Select `richText` only when the body contains the complete reviewed replacement. If the spec supplies a `slug`, `refresh` checks it against the published document. Protected custom blocks, affiliate annotations and references must remain unchanged. The original targeted workflow additionally uses targeted operations and backups.
+Editorial metadata such as `slug`, `image_candidates`, `sponsor_card`, `draft_review` and `sources` can remain in the frontmatter. Use a separate spec when starting from a new-post draft. `refresh` refuses unselected content fields even when they match the published values. `validate` checks the selected fields for refreshes and change specs. It lints selected `seoTitle` and `seoDescription` values. When `richText` is selected, validation checks for an H2, the 1,500-word minimum for guides, affiliate disclosure, broken internal links and image alt text. The ordinary 600-word warning and new-post hero and author checks apply to full drafts. Select `richText` only when the body contains the complete reviewed replacement. If the spec supplies a `slug`, `refresh` checks it against the published document.
+
+### Add inline images to a published post
+
+1. Read the published body with `get <slug> --markdown` and start a separate spec with this frontmatter. Use the published revision from `get <slug> --json` as `sanity_revision`.
+
+   ```yaml
+   ---
+   target_slug: example-post
+   sanity_revision: "revision-from-reviewed-read"
+   fields: [richText]
+   ---
+   ```
+
+2. Copy the complete body and preserve its `flyball:block` comments. Attach checked photos with `images use --after`. If you run it on the spec, carry over the checked `image_candidates`, set the first `keywords` entry to their recorded subject and keep `contains_affiliates` for product placement. If the original draft already has the images attached, copy their image comments into the corresponding spots in the published body.
+3. Run `refresh <spec.md> --dry-run --json`. `data.addedImages` lists each new `assetRef` and the previous block's zero-based `index`, `key` and `type`. `after` is `null` for an image at the start. Check the `richText` diff and confirm the intended pictures and their placement before staging.
+
+A refresh accepts new whole image blocks shaped exactly as `images use --after` writes them: `_type`, a unique `_key`, `asset` as a plain `{_type: 'reference', _ref}` to an image asset that exists in Sanity, visible alt text and an optional text `caption`. Any other field is refused. Existing images, sponsors, other protected blocks, affiliate and internal annotations, and embedded references must stay unchanged and in relative order. Each added image can introduce its own asset reference. Use `images use --after` to enforce the editorial checks before adding the block.
 
 ### Insert text into a page builder
 
