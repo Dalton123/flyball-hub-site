@@ -11,8 +11,8 @@ type Chunk = {
   affiliate?: boolean;
   image?: string;
 };
-type Section = { heading: string | null; level: number; chunks: Chunk[] };
-export type Layout = { sections: Section[]; hero: boolean; affiliates: boolean; wordCount: number };
+type Section = { heading: string | null; level: number; start?: number; chunks: Chunk[] };
+export type Layout = { sections: Section[]; subject: string; hero: boolean; affiliates: boolean; wordCount: number };
 
 const words = (text: string) => text.match(/[\p{L}\p{N}]+(?:['’\-][\p{L}\p{N}]+)*/gu) ?? [];
 
@@ -35,14 +35,20 @@ function headingText(tokens: Token[]): string {
   }).join('');
 }
 
+export function imageSubject(data: Doc) {
+  return [data.primary_query, data.primary_keyword, data.target_query,
+    Array.isArray(data.keywords) ? data.keywords[0] : undefined, data.title]
+    .find((value): value is string => typeof value === 'string' && Boolean(value.trim()))?.trim() ?? '';
+}
+
 export function imageLayout(data: Doc, body: string): Layout {
   const source = body.replace(/\r\n?/g, '\n');
   let section: Section = { heading: null, level: 0, chunks: [] };
   const sections = [section];
   let cursor = 0;
 
-  function heading(text: string, level: number) {
-    section = { heading: text, level, chunks: [] };
+  function heading(text: string, level: number, start: number) {
+    section = { heading: text, level, start: start >= 0 ? start : undefined, chunks: [] };
     sections.push(section);
   }
 
@@ -51,7 +57,7 @@ export function imageLayout(data: Doc, body: string): Layout {
     const start = source.indexOf(token.raw, cursor);
     if (start >= 0) cursor = start + token.raw.length;
     if (token.type === 'heading') {
-      heading(headingText(token.tokens ?? []).trim().replace(/\s+/g, ' '), token.depth);
+      heading(headingText(token.tokens ?? []).trim().replace(/\s+/g, ' '), token.depth, start);
       continue;
     }
     if (token.type === 'space' || token.type === 'hr' || token.type === 'def') continue;
@@ -64,7 +70,7 @@ export function imageLayout(data: Doc, body: string): Layout {
         } else if (block?._type === 'block') {
           const text = Array.isArray(block.children) ? block.children.map((child: Doc) => child?.text ?? '').join('') : '';
           const style = /^h([1-6])$/.exec(block.style);
-          if (style) heading(text.trim().replace(/\s+/g, ' '), Number(style[1]));
+          if (style) heading(text.trim().replace(/\s+/g, ' '), Number(style[1]), start < 0 ? start : start + match.index);
           else {
             const affiliate = Array.isArray(block.markDefs) && block.markDefs.some((mark: Doc) =>
               mark?.customLink?.isAffiliate === true || affiliateLink.test(mark?.customLink?.external ?? mark?.href ?? ''));
@@ -89,7 +95,7 @@ export function imageLayout(data: Doc, body: string): Layout {
   }
 
   return {
-    sections, hero: Boolean(data.image?.asset?._ref), affiliates: data.contains_affiliates === true,
+    sections, subject: imageSubject(data), hero: Boolean(data.image?.asset?._ref), affiliates: data.contains_affiliates === true,
     wordCount: sections.reduce((total, item) => total + sectionWords(item), 0),
   };
 }
@@ -124,24 +130,65 @@ export function spacingStretches(layout: Layout, limit: number): Stretch[] {
 }
 
 function productGroups(layout: Layout) {
-  const groups: { heading: Section; sections: Section[]; product: boolean; image: boolean }[] = [];
+  const groups: { heading: Section; sections: Section[]; parent?: Section; product: boolean; image: boolean }[] = [];
   let current: Section[] | undefined;
+  let parent: Section | undefined;
   for (const section of layout.sections) {
+    if (section.level < 3) parent = section;
     if (section.level <= 3) {
       current = undefined;
       if (section.level === 3) {
         current = [];
-        groups.push({ heading: section, sections: current, product: false, image: false });
+        groups.push({ heading: section, parent, sections: current, product: false, image: false });
       }
     }
     current?.push(section);
   }
   for (const group of groups) {
     const chunks = group.sections.flatMap(section => section.chunks);
-    group.product = layout.affiliates && chunks.some(chunk => chunk.affiliate);
+    const faq = group.parent?.level === 2 && /\b(?:faqs?|frequently asked questions)\b/i.test(group.parent.heading ?? '');
+    group.product = layout.affiliates && !faq && chunks.some(chunk => chunk.affiliate);
     group.image = chunks.some(chunk => chunk.image);
   }
   return groups;
+}
+
+type Anchor = {
+  section: Section; offset: number;
+  position: 'after-paragraph' | 'before-products' | 'between-products';
+  chunk?: Chunk;
+};
+
+function imageAnchors(layout: Layout) {
+  const anchors = new Map<Section, Anchor>();
+  const products = productGroups(layout);
+  const productSections = new Set(products.filter(group => group.product).flatMap(group => group.sections));
+  const headingCounts = new Map<string, number>();
+  for (const { heading } of layout.sections) {
+    if (heading) headingCounts.set(heading, (headingCounts.get(heading) ?? 0) + 1);
+  }
+  for (const section of layout.sections) {
+    const paragraph = firstParagraph(section);
+    if (!productSections.has(section) && paragraph?.paragraphEnd !== undefined) {
+      anchors.set(section, {section, offset:paragraph.paragraphEnd, position:'after-paragraph', chunk:paragraph});
+    }
+  }
+  products.forEach((product, index) => {
+    if (!product.product) return;
+    const next = products[index + 1];
+    if (next?.product && next.parent === product.parent && next.heading.start !== undefined) {
+      anchors.set(product.heading, {
+        section:product.heading, offset:next.heading.start, position:'between-products',
+        chunk:product.sections.flatMap(section => section.chunks).at(-1),
+      });
+    }
+    const parent = product.parent;
+    if (parent?.level === 2 && product.heading.start !== undefined &&
+      layout.sections.indexOf(product.heading) === layout.sections.indexOf(parent) + 1 && !anchors.has(parent)) {
+      anchors.set(parent, {section:parent, offset:product.heading.start, position:'before-products'});
+    }
+  });
+  return [...anchors.values()].filter(({section}) => section.heading && headingCounts.get(section.heading) === 1);
 }
 
 export function productStretches(layout: Layout, minimum: number): Stretch[] {
@@ -170,42 +217,46 @@ export function productStretches(layout: Layout, minimum: number): Stretch[] {
   return stretches;
 }
 
-const queryStop = new Set('a an and are at be been but by can for from good have how if in is it its may of on or our out per so than that the their them then there these they this to too under use was we what when where which who will with you your before after check choose know'.split(' '));
+const queryStop = new Set('a about active add all also am an and any are as at be been being both but by can choose day do does doing during each even faq faqs few first for from good had has have having here how if in into is it its just know last less like many may more most much my need new no not now of often on one only or our out over people per really right same say see should so some still such than that the their them then there these they this those time to too under up use used very was we well were what when where which who why will with would yes you your'.split(' '));
+
+function searchTerms(text: string) {
+  return words(text.toLowerCase()).filter(word =>
+    /\p{L}/u.test(word) && !/['’]/.test(word) && !queryStop.has(word) && !/^(?:cm|kg|ml|mm|g|uk)$/.test(word));
+}
 
 export function describeGap(layout: Layout, stretch: Stretch) {
+  const anchors = imageAnchors(layout);
   let position = 0;
-  let nearest: Part | undefined;
+  let nearest: Anchor | undefined;
   let bestDistance = Infinity;
-  const headingCounts = new Map<string, number>();
-  for (const { heading } of layout.sections) {
-    if (heading) headingCounts.set(heading, (headingCounts.get(heading) ?? 0) + 1);
-  }
   for (const part of stretch.parts) {
-    const { section, chunk } = part;
-    position += chunk.words;
-    if (!stretch.productCount && position === stretch.wordCount) continue;
-    if (!section.heading || headingCounts.get(section.heading) !== 1 || firstParagraph(section) !== chunk) continue;
+    position += part.chunk.words;
+    if (position === stretch.wordCount) continue;
+    const anchor = anchors.find(item => item.chunk === part.chunk &&
+      (!stretch.productCount || item.position === 'between-products'));
+    if (!anchor) continue;
     const distance = Math.abs(position - stretch.wordCount / 2);
     if (distance < bestDistance) {
-      nearest = part;
+      nearest = anchor;
       bestDistance = distance;
     }
   }
-  const terms = (text: string) => words(text.toLowerCase()).filter(word => /\p{L}/u.test(word) && !queryStop.has(word));
-  const headingTerms = terms((nearest?.section ?? stretch.first).heading ?? '').slice(0, 6);
-  const counts = new Map<string, number>();
-  for (const word of terms((nearest ?? stretch.parts[0]).chunk.text)) {
-    if (!headingTerms.includes(word)) counts.set(word, (counts.get(word) ?? 0) + 1);
+  if (!nearest && stretch.productCount) {
+    const preceding = layout.sections[layout.sections.indexOf(stretch.first) - 1];
+    nearest = anchors.find(anchor => anchor.section === preceding && preceding?.level === 2);
   }
-  const context = [...counts].sort((a, b) => b[1] - a[1]).slice(0, 4).map(([word]) => word);
+  const subject = searchTerms(layout.subject).slice(0, 6);
+  const section = searchTerms((nearest?.section ?? stretch.first).heading ?? '');
+  const query = [...new Set([...subject, ...section])].slice(0, subject.length + 4).join(' ');
   return {
     after: nearest?.section.heading ?? null,
+    position: nearest?.position ?? null,
     startHeading: sectionName(stretch.first),
     endHeading: sectionName(stretch.last),
     wordCount: stretch.wordCount,
     productRun: stretch.productCount > 0,
     productCount: stretch.productCount,
-    query: [...new Set([...headingTerms, ...context])].join(' '),
+    query,
   };
 }
 
@@ -231,7 +282,7 @@ export function imageOutline(layout: Layout) {
 export const headingFixes = {
   IMAGE_HEADING_NOT_FOUND: 'Use the exact heading text from the draft, or run images gaps for a suggested heading.',
   IMAGE_HEADING_AMBIGUOUS: 'Give the intended heading unique text, then retry with that heading.',
-  IMAGE_HEADING_NO_PARAGRAPH: 'Add a paragraph directly under the heading or pick another heading.',
+  IMAGE_HEADING_NO_PARAGRAPH: 'Choose an existing safe placement from images gaps.',
 };
 
 export class ImageHeadingError extends Error {
@@ -241,18 +292,23 @@ export class ImageHeadingError extends Error {
 
 export function inlinePlacement(data: Doc, body: string, after: string) {
   const label = after.trim().replace(/\s+/g, ' ');
-  const matches = imageLayout(data, body).sections.filter(section => section.heading === label);
+  const layout = imageLayout(data, body);
+  const matches = layout.sections.filter(section => section.heading === label);
   if (!matches.length) throw new ImageHeadingError('IMAGE_HEADING_NOT_FOUND', `No heading matches "${label}"`);
   if (matches.length > 1) throw new ImageHeadingError('IMAGE_HEADING_AMBIGUOUS', `More than one heading matches "${label}"`);
   const section = matches[0];
-  const paragraphEnd = firstParagraph(section)?.paragraphEnd;
-  if (paragraphEnd === undefined) {
-    throw new ImageHeadingError('IMAGE_HEADING_NO_PARAGRAPH', `No paragraph under "${label}"`);
-  }
-  let offset = paragraphEnd;
+  const anchor = imageAnchors(layout).find(item => item.section === section);
+  if (!anchor) throw new ImageHeadingError('IMAGE_HEADING_NO_PARAGRAPH', `No safe inline placement under "${label}"`);
+  let offset = anchor.position === 'after-paragraph'
+    ? anchor.offset : body.replace(/\r\n?/g, '\n').slice(0, anchor.offset).trimEnd().length;
   for (const match of body.matchAll(/\r\n/g)) {
     if (match.index >= offset) break;
     offset++;
   }
-  return { heading: label, offset, assets: section.chunks.flatMap(chunk => chunk.image ? [chunk.image] : []) };
+  const end = anchor.position === 'between-products'
+    ? layout.sections.findIndex(item => item.start === anchor.offset)
+    : layout.sections.indexOf(section) + 1;
+  const assets = layout.sections.slice(layout.sections.indexOf(section), end)
+    .flatMap(item => item.chunks.flatMap(chunk => chunk.image ? [chunk.image] : []));
+  return { heading: label, offset, assets, position: anchor.position };
 }

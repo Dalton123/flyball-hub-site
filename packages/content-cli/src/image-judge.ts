@@ -39,7 +39,9 @@ export async function judgeImages(data: Doc, body: string, deps: { ask?: Jev; ha
     const probabilities = answer?.probabilities;
     const scale = rhythmQuestion.visual_rhythm.criteria.map((_, index) => index);
     if (answer?.type !== 'score' || typeof answer.score !== 'number' || !Number.isFinite(answer.score) || answer.score < 0 || answer.score > scale.length - 1 ||
-        !probabilities || !scale.every(index => Number.isFinite(probabilities[index]) && probabilities[index] >= 0 && probabilities[index] <= 1)) {
+        typeof result.model !== 'string' || !result.model.trim() || !probabilities ||
+        !scale.every(index => Number.isFinite(probabilities[index]) && probabilities[index] >= 0 && probabilities[index] <= 1) ||
+        Math.abs(scale.reduce((total, index) => total + probabilities[index], 0) - 1) > 0.025) {
       return unavailable('Jev returned an incomplete visual rhythm score.');
     }
     return { data: { score: answer.score, probabilities, model: result.model, weakestSpots }, notices: [] };

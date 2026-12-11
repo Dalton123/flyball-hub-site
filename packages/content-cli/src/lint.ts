@@ -16,8 +16,8 @@ const IMAGE_SPACING_WORDS_MAX = 400;
 const PRODUCT_RUN_MIN = 3;
 
 export const imageLintFixes = {
-  IMAGE_SPACING: 'Run images gaps, then place a licensed image within the stretch using images use --after.',
-  PRODUCT_RUN_NO_IMAGE: 'Run images gaps and break up the product run with a relevant licensed image using images use --after.',
+  IMAGE_SPACING: 'During drafting, run images gaps and record a checked inline candidate with images candidate add.',
+  PRODUCT_RUN_NO_IMAGE: 'During drafting, use images gaps and record a checked inline candidate with images candidate add for a break between products.',
 };
 
 export function findImageGaps(layout: Layout) {

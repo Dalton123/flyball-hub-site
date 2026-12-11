@@ -6,7 +6,7 @@ import { fileURLToPath } from 'node:url';
 import assert from 'node:assert/strict';
 import { test, type TestContext } from 'node:test';
 import matter from 'gray-matter';
-import { imageLayout } from '../src/image-layout.js';
+import { imageLayout, inlinePlacement } from '../src/image-layout.js';
 import { findImageGaps, lintContent } from '../src/lint.js';
 import { judgeImages } from '../src/image-judge.js';
 import { readDraft } from '../src/content.js';
@@ -79,7 +79,7 @@ function run(t: TestContext, body: string, command: (file: string) => string[]) 
   return { file, status: child.status, output: JSON.parse(child.stdout) };
 }
 
-test('images gaps returns the gift guide anchors and derives search queries from nearby text', t => {
+test('images gaps returns the gift guide anchors and suggests product boundaries and names the post subject', t => {
   // Public headings and paragraph counts from the gift guide, with synthetic prose and links.
   const fixture = new URL('fixtures/december/christmas-gifts-image-layout.json', import.meta.url);
   const outline = JSON.parse(readFileSync(fixture, 'utf8')) as [number, string, number[], boolean?][];
@@ -95,15 +95,16 @@ test('images gaps returns the gift guide anchors and derives search queries from
     [gap.after, gap.wordCount, gap.productRun]), [
     ['A puzzle feeder for a rainy day', 1355, false],
     ['KONG Puppy, medium', 482, true],
-    ['Thermos ultralight flask, 750 ml', 184, true],
+    ['A puzzle feeder for a rainy day', 184, true],
     ['Tractive smart dog tracker, black', 226, true],
   ]);
-  assert.match(output.data.gaps[0].query, /^puzzle feeder rainy day .*dog/);
+  assert.ok(output.data.gaps.every((gap: {position: string}) => gap.position === 'between-products'));
+  assert.match(output.data.gaps[0].query, /^dog gifts puzzle feeder/);
   assert.doesNotMatch(output.data.gaps[0].query, /amazon|example|http/);
   const noAnchor = run(t, `## One long paragraph\n\n${prose(601)}`, file => ['images', 'gaps', file]).output;
   assert.equal(noAnchor.data.gaps[0].after, null);
   assert.equal(noAnchor.warnings[0].code, 'IMAGE_GAP_NO_ANCHOR');
-  assert.match(noAnchor.next[0], /unique heading/);
+  assert.match(noAnchor.next[0], /Keep the approved wording/);
   assert.deepEqual(run(t, '## Short\n\nAn easy walk.', file => ['images', 'gaps', file]).output.data, { gaps: [] });
 });
 
@@ -121,14 +122,14 @@ test('validate keeps image spacing advisory in the envelope and help describes t
   assert.equal(output.ok, true);
   const warning = output.warnings.find((item: { code: string }) => item.code === 'IMAGE_SPACING');
   assert.equal(warning.severity, 'warning');
-  assert.match(warning.next, /images gaps/);
+  assert.match(warning.next, /During drafting.*images candidate add/);
   assert.ok(output.next.includes(warning.next));
   const staged = spawnSync(process.execPath, [bin, 'stage', file, '--receipt', `${file}.receipts`, '--dry-run', '--json'],
     { encoding: 'utf8' });
   assert.equal(staged.status, 0);
   assert.equal(JSON.parse(staged.stdout).data.dryRun, true);
   const help = run(t, '', () => ['help']).output.data.commands;
-  for (const command of ['images gaps', 'images use', 'images judge']) {
+  for (const command of ['images gaps', 'images use', 'images judge', 'images candidate add']) {
     assert.ok(help.find((item: { command: string }) => item.command === command));
   }
   assert.match(help.find((item: { command: string }) => item.command === 'images use').arguments, /--after/);
@@ -170,4 +171,34 @@ test('returns an advisory warning and local weak spots when Jev is unavailable',
     assert.match(result.notices[0].next, /images gaps/);
     assert.doesNotMatch(result.notices[0].message, /private diagnostics/);
   }
+});
+
+
+test('ignores affiliate links in FAQs and filters filler from subject and section queries', () => {
+  const questions = h3("Do they need it?") + h3("Can I buy one?") + h3("How much does it cost?");
+  for (const heading of ['Frequently asked questions', 'FAQ', 'Gift FAQs']) {
+    assert.deepEqual(rule(`## ${heading}\n\n${questions}`), []);
+  }
+  const body = "## They're really Pugs, yes\n\n" + prose(303) + "\n\n" + prose(303);
+  const [gap] = gaps(body, { ...post, title: "Small dogs that don't shed" });
+  assert.equal(gap.query, 'small dogs shed pugs');
+});
+
+test('allows an H2 before a product run and refuses a placement inside a lone product', () => {
+  const body = '## Treats\n\n' + h3('Stick') + h3('Pouch');
+  const position = inlinePlacement(post, body, 'Treats');
+  assert.equal(position.position, 'before-products');
+  assert.match(body.slice(position.offset), /^\n\n### Stick/);
+  assert.throws(() => inlinePlacement(post, body, 'Pouch'), {code:'IMAGE_HEADING_NO_PARAGRAPH'});
+});
+
+test('judge warns when the Score probability spread is incomplete', async () => {
+  const incomplete: Jev = async () => ({
+    model: 'stub', answers: { visual_rhythm: { type: 'score', score: 1, probabilities: {'0':0, '1':0.5, '2':0, '3':0} } },
+    usage: {input_tokens:1, output_tokens:1},
+  });
+  const result = await judgeImages(post, '## First\n\nSome text.', {ask:incomplete});
+  assert.equal(result.data.score, null);
+  assert.equal(result.notices[0].code, 'IMAGE_JEV_UNAVAILABLE');
+  assert.match(result.notices[0].next, /retrying images judge/);
 });
