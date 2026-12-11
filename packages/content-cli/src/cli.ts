@@ -86,7 +86,7 @@ export const commands: Record<string,Handler> = {
     const {legacyHero, ...data} = await useImage(required(args[0],'file'), required(args[1],'source'),
       {alt:required(opts['--alt'],'--alt'), credit:opts['--credit'], dryRun:flags.has('--dry-run'), after:opts['--after']});
     const notices: Notice[] = legacyHero ? [{
-      code:'IMAGE_HERO_UNCHECKED', severity:'warning', message:'The legacy hero candidate has no relevance check.',
+      code:'IMAGE_HERO_UNCHECKED', severity:'warning', message:'The hero image has no recorded relevance check.',
       next:imageUseWarnings.IMAGE_HERO_UNCHECKED,
     }] : [];
     return new CommandOutput(data, notices);

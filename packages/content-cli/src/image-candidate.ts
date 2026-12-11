@@ -17,7 +17,11 @@ const criteria = {
   unclear: 'The actual photo is too generic or unclear to establish that it fits the subject and alt text.',
 } as const;
 type Relevance = keyof typeof criteria;
-type Check = { model: string; result: Relevance; at: string; subject?: string; imageSha256?: string };
+type Check = {
+  model: string; result: Relevance; at: string; subject?: string; imageSha256?: string;
+  // What the check was run on. A copied or edited candidate no longer matches and needs a fresh check.
+  source?: string; alt?: string; after?: string;
+};
 export type Candidate = {
   url?: string; imageUrl?: string; asset?: string; assetRef?: string; path?: string; after?: string;
   alt?: string; credit?: string; licence?: string; tags?: string[]; note?: string; checked?: Check;
@@ -38,6 +42,15 @@ export function checkedOnTopic(candidate: Candidate) {
   return checked?.result === 'on_topic' && Boolean(text(checked.model)) && Number.isFinite(Date.parse(checked.at));
 }
 
+// True only when the stored check was made for exactly this source, alt text, placement and post subject.
+export function checkBinds(candidate: Candidate, source: string, alt: string, after: string | undefined, subject: string) {
+  const checked = candidate.checked;
+  if (!checked || !checkedOnTopic(candidate)) return false;
+  if (candidate.url && (candidate.asset || candidate.assetRef)) return false;
+  return checked.source === source && checked.alt === alt && (checked.after ?? undefined) === after &&
+    checked.subject === subject && Boolean(checked.imageSha256);
+}
+
 export function imageDigest(bytes: Uint8Array) {
   return createHash('sha256').update(bytes).digest('hex');
 }
@@ -54,7 +67,7 @@ export async function recordImageCandidate(file: string, source: string, opts: {
 }, deps: { ask?: Jev; hasKey?: () => boolean; request?: typeof fetch; api?: Sanity } = {}) {
   requireLicensedSource(source);
   const original = readFileSync(file, 'utf8');
-  const draft = matter(original);
+  const draft = matter(original, {});
   const alt = opts.alt.trim();
   if (!alt) throw new ImageSafetyError('Alt text is required');
   if (alt.toLowerCase() === text(draft.data.title).toLowerCase()) {
@@ -107,7 +120,10 @@ export async function recordImageCandidate(file: string, source: string, opts: {
     }, { [reference]: thumbnail });
     const answer = decision.answers.relevance;
     if (answer?.type !== 'choice' || !Object.hasOwn(criteria, answer.choice ?? '') || !text(decision.model)) return unavailable;
-    checked = { model: decision.model, result: answer.choice as Relevance, at: new Date().toISOString(), subject, imageSha256 };
+    checked = {
+      model: decision.model, result: answer.choice as Relevance, at: new Date().toISOString(), subject, imageSha256,
+      source, alt, ...(after && { after }),
+    };
   } catch {
     return unavailable;
   }

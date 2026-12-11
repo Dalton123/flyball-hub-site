@@ -139,3 +139,35 @@ test('allows a legacy hero with a warning', async t => {
   assert.equal(result.warnings[0].code, 'IMAGE_HERO_UNCHECKED');
   assert.match(result.warnings[0].next, /images candidate add/);
 });
+
+test('stores what the check was run on, so a copied check no longer matches', async t => {
+  const file = draft(t);
+  const photo = await makePhoto();
+  const result = await recordImageCandidate(file, source, opts, {ask:async () => decision('on_topic'), request:async () => response(photo)});
+  assert.equal(result.status, 'recorded');
+  assert.equal(result.checked?.source, source);
+  assert.equal(result.checked?.alt, opts.alt);
+  assert.equal(result.checked?.after, opts.after);
+});
+
+test('refuses a decision with no model and leaves the draft untouched', async t => {
+  const file = draft(t);
+  const original = readFileSync(file, 'utf8');
+  const photo = await makePhoto();
+  const result = await recordImageCandidate(file, source, opts, {
+    ask:async () => ({...decision('on_topic'), model:''}), request:async () => response(photo),
+  });
+  assert.equal(result.status, 'unavailable');
+  assert.equal(readFileSync(file, 'utf8'), original);
+});
+
+test('refuses to record when the draft changes during the check', async t => {
+  const file = draft(t);
+  const photo = await makePhoto();
+  await assert.rejects(recordImageCandidate(file, source, opts, {
+    ask:async () => { writeFileSync(file, readFileSync(file, 'utf8') + '\nEdited.\n'); return decision('on_topic'); },
+    request:async () => response(photo),
+  }), {code:'IMAGE_DRAFT_CHANGED'});
+  assert.match(readFileSync(file, 'utf8'), /Edited\./);
+  assert.doesNotMatch(readFileSync(file, 'utf8'), /image_candidates/);
+});

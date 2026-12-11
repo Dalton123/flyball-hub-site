@@ -8,7 +8,7 @@ import {
   ASSET_ID, PEXELS_PAGE, ImageSafetyError, HOST_CREDIT, LICENSED_CREDIT, UNKNOWN_LICENCE, UNCONFIRMED,
   assetTags, assertNotRetailer, licensedSource, permissionUnconfirmed, readLicensedAsset, requireLicensedSource, resolveImage, text, type Asset,
 } from './image-source.js';
-import { candidateMatches, checkedOnTopic, imageDigest, type Candidate } from './image-candidate.js';
+import { candidateMatches, checkBinds, imageDigest, type Candidate } from './image-candidate.js';
 
 export { resolveImage } from './image-source.js';
 
@@ -25,7 +25,7 @@ type ImageUseResult = {
 export async function useImage(file: string, source: string, opts: { alt: string; credit?: string; dryRun?: boolean; after?: string }, api?: Sanity, request: typeof fetch = fetch, upload: Upload = uploadImageAsset): Promise<ImageUseResult> {
   const alt = opts.alt.trim();
   const original = readFileSync(file, 'utf8');
-  const draft = matter(original);
+  const draft = matter(original, {});
   const placement = opts.after === undefined ? undefined : inlinePlacement(draft.data, draft.content, opts.after);
   if (placement && !original.endsWith(draft.content)) throw new Error('Could not locate the draft body');
   if (!alt) throw new ImageSafetyError('Alt text is required');
@@ -40,12 +40,16 @@ export async function useImage(file: string, source: string, opts: { alt: string
   if (placement && !candidate) {
     throw new ImageSafetyError('No recorded inline candidate matches this source and heading', 'IMAGE_CANDIDATE_REQUIRED');
   }
-  const legacyHero = Boolean(candidate && !placement && candidate.checked == null);
-  if ((placement || (candidate?.checked != null)) && (!candidate || !checkedOnTopic(candidate) || text(candidate.alt) !== alt)) {
-    throw new ImageSafetyError('Image needs an on-topic check for the recorded alt text', 'IMAGE_CHECK_REQUIRED');
-  }
-  if (candidate?.checked?.subject && candidate.checked.subject !== imageSubject(draft.data)) {
-    throw new ImageSafetyError('The post subject changed since the image was checked', 'IMAGE_CANDIDATE_CHANGED');
+  // A hero with no candidate, or a legacy candidate without a check, is still allowed: it is reported as unchecked.
+  const legacyHero = Boolean(!placement && candidate?.checked == null);
+  if (candidate && !legacyHero) {
+    if (text(candidate.alt) !== alt) throw new ImageSafetyError('Image needs an on-topic check for the recorded alt text', 'IMAGE_CHECK_REQUIRED');
+    if (candidate.checked?.subject && candidate.checked.subject !== imageSubject(draft.data)) {
+      throw new ImageSafetyError('The post subject changed since the image was checked', 'IMAGE_CANDIDATE_CHANGED');
+    }
+    if (!checkBinds(candidate, source, alt, placement?.heading, imageSubject(draft.data))) {
+      throw new ImageSafetyError('The stored check was not made for this source, alt text and placement', 'IMAGE_CHECK_REQUIRED');
+    }
   }
   const candidateCredit = text(candidate?.credit);
   const requestedCredit = text(opts.credit);

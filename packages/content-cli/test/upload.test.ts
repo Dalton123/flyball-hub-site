@@ -32,7 +32,12 @@ const assetCandidate = {asset:assetId, alt:'Dogs racing', credit:'Sample Photogr
 const external = 'https://images.unsplash.com/photo-test-candidate';
 const candidate = {url:external, alt:'Dog running', credit:'Sample Photographer', licence:'Original artwork'};
 const checked = {model:'stub', result:'on_topic', at:'2026-12-11T00:00:00Z'};
-const recorded = (candidate: object, after: string, alt: string) => ({...candidate, after, alt, checked});
+// A check bound to what it was run on: source, alt, placement, post subject and image bytes.
+const sourceOf = (candidate: {url?: string; asset?: string; [field: string]: unknown}) => candidate.url ?? candidate.asset ?? '';
+const recorded = (candidate: {url?: string; asset?: string; [field: string]: unknown}, after: string, alt: string) => ({
+  ...candidate, after, alt,
+  checked: {...checked, subject: 'Gifts for dogs', imageSha256: createHash('sha256').update(new Uint8Array([1, 2, 3])).digest('hex'), source: sourceOf(candidate), alt, after},
+});
 const rejectFetch: typeof fetch = async () => { throw new Error('unexpected fetch'); };
 const rejectUpload: Upload = async () => { throw new Error('unexpected upload'); };
 const apiWith = (value: unknown): Sanity => ({
@@ -278,6 +283,30 @@ test('requires a candidate with the exact inline source, heading and on-topic ch
     const file = draft(t, [...items]);
     await assert.rejects(useImage(file, external, {after:'Intro', alt:'Dog running'}, apiWith(null), rejectFetch, rejectUpload), {code});
   }
+});
+
+test('refuses a check copied to, or left on, a different source, alt, placement or subject', async t => {
+  const otherAsset = 'image-' + 'c'.repeat(40) + '-1100x572-webp';
+  const good = recorded(candidate, 'Intro', 'Dog running');
+  const swappedAsset = {...recorded(assetCandidate, 'Intro', 'Dogs racing'), asset: otherAsset};
+  for (const [item, source, alt, code] of [
+    [swappedAsset, otherAsset, 'Dogs racing', 'IMAGE_CHECK_REQUIRED'],
+    [{...good, alt:'A cat asleep on a sofa'}, external, 'A cat asleep on a sofa', 'IMAGE_CHECK_REQUIRED'],
+    [{...good, checked:{...good.checked, after:'Another heading'}}, external, 'Dog running', 'IMAGE_CHECK_REQUIRED'],
+    [{...good, asset: assetId}, external, 'Dog running', 'IMAGE_CHECK_REQUIRED'],
+    [{...candidate, after:'Intro', alt:'Dog running', checked}, external, 'Dog running', 'IMAGE_CHECK_REQUIRED'],
+    [{...good, checked:{...good.checked, subject:'Cat toys'}}, external, 'Dog running', 'IMAGE_CANDIDATE_CHANGED'],
+  ] as const) {
+    const file = draft(t, [item]);
+    await assert.rejects(useImage(file, source, {after:'Intro', alt}, apiWith(null), rejectFetch, rejectUpload), {code});
+  }
+});
+
+test('refuses a candidate whose other image fields point at a retailer', async t => {
+  const item = {...recorded(candidate, 'Intro', 'Dog running'), imageUrl:'https://m.media-amazon.com/images/I/example.jpg'};
+  const file = draft(t, [item]);
+  await assert.rejects(useImage(file, external, {after:'Intro', alt:'Dog running'}, apiWith(null), rejectFetch, rejectUpload),
+    {code:'IMAGE_RETAILER_SOURCE'});
 });
 
 test('blocks retailer images before any fetch regardless of licence claims', async t => {
