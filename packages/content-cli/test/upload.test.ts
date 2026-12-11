@@ -302,6 +302,24 @@ test('refuses a check copied to, or left on, a different source, alt, placement 
   }
 });
 
+test('a checked entry is used over an unchecked duplicate, and two checked duplicates are refused', async t => {
+  const good = recorded(candidate, 'Intro', 'Dog running');
+  const legacy = {...candidate, after:'Intro'};
+  // Hero path: the unchecked duplicate listed first must not open the warning-only route for a different alt.
+  const {after: _a, ...heroBase} = good;
+  const {after: _b, ...heroChecked} = good.checked;
+  const heroGood = {...heroBase, checked: heroChecked};
+  const heroFile = draft(t, [{...candidate}, heroGood]);
+  await assert.rejects(useImage(heroFile, external, {alt:'A cat asleep on a sofa'}, apiWith(null), rejectFetch, rejectUpload),
+    {code:'IMAGE_CHECK_REQUIRED'});
+  const dupFile = draft(t, [good, {...good}]);
+  await assert.rejects(useImage(dupFile, external, {after:'Intro', alt:'Dog running'}, apiWith(null), rejectFetch, rejectUpload),
+    {code:'IMAGE_CANDIDATE_AMBIGUOUS'});
+  const inlineFile = draft(t, [legacy, {...good, alt:'Cat'}]);
+  await assert.rejects(useImage(inlineFile, external, {after:'Intro', alt:'Dog running'}, apiWith(null), rejectFetch, rejectUpload),
+    {code:'IMAGE_CHECK_REQUIRED'});
+});
+
 test('refuses a candidate whose other image fields point at a retailer', async t => {
   const item = {...recorded(candidate, 'Intro', 'Dog running'), imageUrl:'https://m.media-amazon.com/images/I/example.jpg'};
   const file = draft(t, [item]);

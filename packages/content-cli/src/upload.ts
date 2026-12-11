@@ -34,7 +34,12 @@ export async function useImage(file: string, source: string, opts: { alt: string
   assertNotRetailer(source);
   const candidates: Candidate[] = Array.isArray(draft.data.image_candidates) ? draft.data.image_candidates : [];
   const matches = candidates.filter(candidate => candidateMatches(candidate, source, placement?.heading));
-  const candidate = matches[0];
+  // A checked entry always wins over an unchecked duplicate, so a legacy entry can't shadow a check.
+  const checkedMatches = matches.filter(match => match.checked != null);
+  if (checkedMatches.length > 1) {
+    throw new ImageSafetyError('More than one checked candidate matches this source and placement; keep one', 'IMAGE_CANDIDATE_AMBIGUOUS');
+  }
+  const candidate = checkedMatches[0] ?? matches[0];
   for (const match of matches) for (const value of [match.url, match.imageUrl, match.path]) assertNotRetailer(text(value));
   if (placement || candidate) requireLicensedSource(source);
   if (placement && !candidate) {

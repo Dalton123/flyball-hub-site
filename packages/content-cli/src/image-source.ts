@@ -17,6 +17,7 @@ export const imageSafetyFixes = {
   IMAGE_RETAILER_SOURCE: 'Choose a permission-cleared Sanity asset or a photo from Pexels or Unsplash.',
   IMAGE_SOURCE_NOT_ALLOWED: 'Choose a permission-cleared Sanity asset or a Pexels or Unsplash image.',
   IMAGE_CANDIDATE_REQUIRED: 'During drafting, record a checked candidate for this source and heading using images candidate add.',
+  IMAGE_CANDIDATE_AMBIGUOUS: 'Remove the duplicate image_candidates entries for this source and placement, then run images candidate add again.',
   IMAGE_CHECK_REQUIRED: 'During drafting, run images candidate add again with the intended photo and alt text.',
   IMAGE_CANDIDATE_CHANGED: 'During drafting, run images candidate add to check the updated image or post subject.',
   IMAGE_DRAFT_CHANGED: 'Read the current draft and retry with its current heading and candidate.',
