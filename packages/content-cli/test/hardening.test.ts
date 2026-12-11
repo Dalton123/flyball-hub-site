@@ -1,12 +1,14 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { toBlocks, toMarkdown, validate } from '../src/content.js';
+import matter from 'gray-matter';
+import { readDraft, toBlocks, toMarkdown, validate } from '../src/content.js';
 import { classifyLink, publish, publishMutations } from '../src/operations.js';
 import { deployStatus, dispatchPublish } from '../src/deploy.js';
 import { refreshCandidate, refresh } from '../src/refresh.js';
 import { draftHash, loadReceipt, receiptForDocument } from '../src/receipt.js';
 import { chooseAsset, pickImages } from '../src/images.js';
-import type { Sanity } from '../src/sanity.js';
+import { useImage } from '../src/upload.js';
+import type { Doc, Sanity } from '../src/sanity.js';
 import { mkdtempSync, writeFileSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
@@ -21,7 +23,116 @@ test('refresh blocks arbitrary fields',()=>assert.throws(()=>refreshCandidate(li
 test('refresh requires selected field values',()=>assert.throws(()=>refreshCandidate(live,{sanity_id:'post',fields:['title']},''),/Missing selected/));
 test('refresh refuses omitted field list',()=>assert.throws(()=>refreshCandidate(live,{sanity_id:'post'},''),/fields/));
 test('refresh refuses extra frontmatter',()=>assert.throws(()=>refreshCandidate(live,{...data,authors:[]},''),/Unselected/));
-test('refresh rejects replacing a protected block',()=>assert.throws(()=>refreshCandidate({...live,richText:[{_type:'image',_key:'x',asset:{_ref:'x'}}]},{sanity_id:'post',fields:['richText']},'new body'),/Protected/));
+
+const richTextSpec = { target_slug: 'test-post', fields: ['richText'], sanity_revision: live._rev };
+const imageAsset = (digit: string) => `image-${digit.repeat(40)}-1200x800-jpg`;
+const reference = (_ref: string) => ({ _type: 'reference', _ref });
+const image = { _type: 'image', _key: 'original-photo', asset: reference(imageAsset('a')), alt: 'Dog beside a cone' };
+const sponsor = { _type: 'sponsorPlacement', _key: 'sponsor', sponsor: reference('sponsor-1') };
+const custom = { _type: 'callout', _key: 'callout', title: 'Training tips' };
+const blockComments = (blocks: Doc[]) => blocks.map(block => `<!-- flyball:block ${JSON.stringify(block)} -->`).join('\n\n');
+const protectedBlocksError = /Protected rich text blocks or annotations changed/;
+const protectedRefsError = /Protected references changed/;
+const replaceBody = (before: Doc[], after: Doc[]) => refreshCandidate({ ...live, richText: before }, richTextSpec, blockComments(after));
+
+test('a separate richText spec accepts a checked inline image and reports its position in the dry run', async t => {
+  const dir = mkdtempSync(join(tmpdir(), 'refresh-image-'));
+  t.after(() => rmSync(dir, { recursive: true, force: true }));
+  const originalFile = join(dir, 'new-post.md');
+  const refreshFile = join(dir, 'refresh.md');
+  const assetRef = imageAsset('b');
+  const alt = 'Dog clearing a jump';
+  const after = 'Training';
+  const credit = 'Sample photographer / used with permission';
+  const liveBlocks = [...toBlocks(`## ${after}\n\nKeep sessions short.`), sponsor, image];
+  writeFileSync(originalFile, matter.stringify(blockComments(liveBlocks), {
+    ...richTextSpec, title: live.title, description: live.description,
+    image_candidates: [{ asset: assetRef, alt, after, credit, checked: {
+      source: assetRef, alt, after, subject: live.title, imageSha256: 'a'.repeat(64),
+      model: 'stub', result: 'on_topic', at: '2026-12-11T00:00:00Z',
+    } }],
+  }));
+  const imageApi: Sanity = {
+    async query<T>() { return { creditLine: credit } as T; },
+    async mutate() { return {}; },
+  };
+  const attached = await useImage(originalFile, assetRef, { alt, after }, imageApi);
+  assert.equal(attached.status, 'inserted');
+
+  const { content } = readDraft(originalFile);
+  const refreshApi: Sanity = {
+    async query<T>(query: string) { return (query.includes('slug.current') ? [{ ...live, richText: liveBlocks }] : null) as T; },
+    async mutate() { assert.fail('dry run attempted a write'); },
+  };
+  writeFileSync(refreshFile, matter.stringify(content, { ...richTextSpec, title: 'Different title' }));
+  await assert.rejects(refresh(refreshFile, true, refreshApi), /Unselected frontmatter field: title/);
+  writeFileSync(refreshFile, matter.stringify(content, richTextSpec));
+  const preview = await refresh(refreshFile, true, refreshApi);
+  assert.deepEqual(preview.addedImages, [{ assetRef, after: { index: 1, key: liveBlocks[1]._key, type: 'block' } }]);
+  assert.ok('fields' in preview);
+  assert.deepEqual(preview.fields.map(field => field.field), ['richText']);
+  const [heading, paragraph, added, keptSponsor, keptImage] = preview.fields[0].after;
+  assert.deepEqual([heading, paragraph, keptSponsor, keptImage], liveBlocks);
+  assert.deepEqual(added, { _type: 'image', _key: added._key, asset: reference(assetRef), alt, caption: credit });
+});
+
+test('refresh refuses to remove an existing image', () => {
+  assert.throws(() => replaceBody([sponsor, image], [sponsor]), protectedBlocksError);
+});
+
+test('refresh refuses to replace the asset of an existing image', () => {
+  assert.throws(() => replaceBody([image], [{ ...image, asset: reference(imageAsset('b')) }]), protectedBlocksError);
+});
+
+test('refresh refuses to reorder a sponsor and another custom block', () => {
+  assert.throws(() => replaceBody([sponsor, custom], [custom, sponsor]), protectedBlocksError);
+});
+
+test('refresh refuses a new image reusing an existing image block key', () => {
+  assert.throws(() => replaceBody([image], [image, { ...image, asset: reference(imageAsset('b')) }]), protectedBlocksError);
+});
+
+for (const [label, alt] of [['missing', undefined], ['blank', '  ']] as const) {
+  test(`refresh refuses a new image with ${label} alt text`, () => {
+    assert.throws(() => replaceBody([], [{ ...image, alt }]), /New inline image requires alt text/);
+  });
+}
+
+for (const [label, asset] of [['missing', undefined], ['non-Sanity', reference('image-not-a-sanity-id')]] as const) {
+  test(`refresh refuses a new image with a ${label} asset reference`, () => {
+    assert.throws(() => replaceBody([], [{ ...image, asset }]), /New inline image requires a Sanity image asset reference/);
+  });
+}
+
+test('refresh refuses a new reference in an ordinary text block', () => {
+  const [paragraph] = toBlocks('Keep sessions short.');
+  assert.throws(() => replaceBody([paragraph], [{ ...paragraph, related: reference('blog-1') }, image]), protectedRefsError);
+});
+
+test('refresh refuses a second reference hidden inside a new image asset', () => {
+  const asset = { ...image.asset, related: reference('blog-1') };
+  assert.throws(() => replaceBody([], [{ ...image, asset }]), protectedRefsError);
+});
+
+test('refresh refuses to reorder existing references across ordinary text blocks', () => {
+  const [first, second] = toBlocks('One.\n\nTwo.');
+  const before = [{ ...first, related: reference('blog-1') }, { ...second, related: reference('blog-2') }];
+  assert.throws(() => replaceBody(before, [...before].reverse()), protectedRefsError);
+});
+
+for (const [label, link] of [
+  ['affiliate', { type: 'external', isAffiliate: true, external: 'https://example.com/?tag=example' }],
+  ['internal', { type: 'internal', internal: reference('blog-1') }],
+] as const) {
+  test(`refresh refuses to edit an existing ${label} annotation when adding an image`, () => {
+    const [paragraph] = toBlocks('Original text.');
+    const mark = { _key: 'link', _type: 'customLink', customLink: link };
+    const before = { ...paragraph, markDefs: [mark] };
+    const changed = { ...mark, customLink: { ...link, openInNewTab: true } };
+    assert.throws(() => replaceBody([before], [{ ...before, markDefs: [changed] }, image]), protectedBlocksError);
+  });
+}
+
 test('refresh adds a Sanity table while retaining protected blocks',()=>{
  const image={_type:'image',_key:'x',asset:{_ref:'image-x'}};
  const body=`New text\n\n| Tracker | Cost |\n| --- | --- |\n| One | £5 |\n\n<!-- flyball:block ${JSON.stringify(image)} -->`;

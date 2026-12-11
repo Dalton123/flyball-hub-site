@@ -235,7 +235,7 @@ const help = [
     'images use':'{file, assetId, alt, credit}, plus after, position and status for inline images and wouldUpload for dry runs',
     'images candidate add':'{status, file, source, checked, candidate} on acceptance; checked may be null on refusal',
     'images judge':'{score, probabilities, model, weakestSpots[]}; score, probabilities and model are null when Jev is unavailable',
-    refresh:'field diff and draft for a dry run; page insert reports include status (planned, staged or already_applied), ordered block keys and inserted blocks',
+    refresh:'field diff and draft for a dry run; addedImages lists inline image asset refs and their preceding blocks; page insert reports include status (planned, staged or already_applied), ordered block keys and inserted blocks',
     verify:'{valid, checks, urls}; pages check the live heading, SEO title and description, canonical, sitemap and rendered text blocks',
     demand:'{periods, rowCounts, method, nearPageOne[], decaying[], refreshCandidates[], competingPages[], unmatchedPlanSlots[], unknownDemand[], unknownDemandCount}',
     outcomes:'{ledger, startedOn, finalDay, registered, due[], unmatchedRefreshes[], collected[]}',
