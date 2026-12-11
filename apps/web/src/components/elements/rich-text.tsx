@@ -459,7 +459,7 @@ export function RichText<T>({
         "prose-headings:scroll-m-24 prose-headings:font-semibold",
         "prose-h2:border-b prose-h2:pb-2 prose-h2:first:mt-0",
         // Link styles
-        "prose-a:text-primary prose-a:decoration-primary/40 prose-a:decoration-2 prose-a:underline-offset-2 prose-a:transition-all hover:prose-a:decoration-primary hover:prose-a:decoration-[3px]",
+        "prose-a:text-primary prose-a:decoration-primary/40 prose-a:decoration-2 prose-a:underline-offset-2 prose-a:transition-all prose-a:hover:decoration-primary prose-a:hover:decoration-[3px]",
         // List styles
         "prose-li:leading-7",
         // Code styles
