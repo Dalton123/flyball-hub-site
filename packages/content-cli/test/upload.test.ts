@@ -1,9 +1,13 @@
 import { test } from 'node:test';
+import { createHash } from 'node:crypto';
+import { spawnSync } from 'node:child_process';
+import { fileURLToPath } from 'node:url';
 import assert from 'node:assert/strict';
 import { mkdtempSync, writeFileSync, readFileSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import matter from 'gray-matter';
+import { toBlocks } from '../src/content.js';
 import { useImage, resolveImage } from '../src/upload.js';
 import type { Sanity, Upload } from '../src/sanity.js';
 
@@ -177,4 +181,83 @@ test('a credit saved by someone else after the lookup is kept, not overwritten',
   assert.equal(mutations[0].patch.set.creditLine, undefined);
   assert.ok(mutations[0].patch.setIfMissing.creditLine);
   assert.equal(result.credit, 'Raced / Pexels');
+});
+
+
+test('inserts a captioned image after the first paragraph and keeps the hero, source formatting and links', async t => {
+  const file = draft(t, [assetCandidate]);
+  const original = matter.stringify(
+    '## **A dog**?\n\n[Find a team][team] for play.\nContinued on the next line.\n\nA second paragraph.\n\n## Next\n\nText.\n\n[team]: /find-a-team\n',
+    { ...matter(readFileSync(file, 'utf8')).data, image: { asset: { _ref: 'existing-hero' }, alt: 'Existing hero' } },
+  ).replaceAll('\n', '\r\n');
+  writeFileSync(file, original);
+  const asset = { tags: [], creditLine: assetCandidate.credit };
+  let patches = 0;
+  const api: Sanity = { ...apiWith(asset), mutate: async () => { patches++; return {}; } };
+  const opts = { alt: 'Dog running around a cone', after: 'A dog?' };
+  const preview = await useImage(file, assetId, { ...opts, dryRun: true }, api, rejectFetch, rejectUpload);
+  assert.equal(preview.status, 'planned');
+  assert.equal(preview.after, 'A dog?');
+  assert.equal(preview.wouldUpload, false);
+  assert.equal(patches, 0);
+  assert.equal(readFileSync(file, 'utf8'), original);
+
+  const result = await useImage(file, assetId, opts, api, rejectFetch, rejectUpload);
+  assert.equal(result.status, 'inserted');
+  const saved = readFileSync(file, 'utf8');
+  assert.equal(saved.replace(/\r\n\r\n<!-- flyball:block .* -->/, ''), original);
+  const { data, content } = matter(saved);
+  assert.equal(data.image.asset._ref, 'existing-hero');
+  const blocks = toBlocks(content);
+  assert.ok(blocks[1].markDefs.some((mark: { customLink: { external: string } }) => mark.customLink.external === '/find-a-team'));
+  assert.equal(blocks[2]._type, 'image');
+  assert.equal(blocks[2].asset._ref, assetId);
+  assert.equal(blocks[2].alt, opts.alt);
+  assert.equal(blocks[2].caption, assetCandidate.credit);
+  assert.equal(blocks[3].children[0].text, 'A second paragraph.');
+
+  const repeated = await useImage(file, assetId, opts, api, rejectFetch, rejectUpload);
+  assert.equal(repeated.status, 'already_present');
+  assert.equal(patches, 1);
+  assert.equal(readFileSync(file, 'utf8'), saved);
+});
+
+test('repeating a downloaded image under the same heading skips a second upload', async t => {
+  const file = draft(t, [candidate]);
+  const hash = createHash('sha1').update(Uint8Array.of(1, 2, 3)).digest('hex');
+  const id = `image-${hash}-1100x572-jpg`;
+  let uploads = 0;
+  const api: Sanity = { ...apiWith([]), mutate: async () => ({}) };
+  const upload: Upload = async () => { uploads++; return id; };
+  const opts = { after: 'Intro', alt: 'Dog running' };
+  assert.equal((await useImage(file, external, opts, api, pexelsFetch, upload)).status, 'inserted');
+  assert.equal((await useImage(file, external, opts, api, pexelsFetch, upload)).status, 'already_present');
+  assert.equal(uploads, 1);
+});
+
+test('rejects missing, duplicate and paragraph-free insertion headings before touching Sanity', async t => {
+  const file = draft(t, [assetCandidate]);
+  writeFileSync(file, '# Empty\n\n## Intro\n\nA paragraph.\n\n## Intro\n\nA different paragraph.\n');
+  const bin = fileURLToPath(new URL('../bin/flyball.js', import.meta.url));
+  for (const [heading, code] of [
+    ['Missing', 'IMAGE_HEADING_NOT_FOUND'],
+    ['Intro', 'IMAGE_HEADING_AMBIGUOUS'],
+    ['Empty', 'IMAGE_HEADING_NO_PARAGRAPH'],
+  ]) {
+    const result = spawnSync(process.execPath, [bin, 'images', 'use', file, assetId, '--after', heading, '--alt', 'A dog running', '--json'], { encoding: 'utf8' });
+    assert.ifError(result.error);
+    assert.equal(result.status, 1);
+    const output = JSON.parse(result.stdout);
+    assert.equal(output.code, code);
+    assert.equal(output.ok, false);
+    assert.ok(output.next[0]);
+  }
+});
+
+test('inline placement uses the same permission check as hero placement', async t => {
+  const file = draft(t, [{ ...candidate, tags: ['permission-unconfirmed'] }]);
+  const original = readFileSync(file, 'utf8');
+  await assert.rejects(useImage(file, external, { after: 'Intro', alt: 'Dog running' }, apiWith(null), rejectFetch, rejectUpload),
+    { code: 'IMAGE_UNSAFE', message: /permission is unconfirmed/ });
+  assert.equal(readFileSync(file, 'utf8'), original);
 });

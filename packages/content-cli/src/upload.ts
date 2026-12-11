@@ -1,10 +1,11 @@
-// `images use`: put a licensed image into Sanity and make it the draft’s hero.
+// `images use`: attach a licensed Sanity image to the draft.
 import { createHash } from 'node:crypto';
 import { readFileSync, writeFileSync } from 'node:fs';
 import { basename, extname } from 'node:path';
 import matter from 'gray-matter';
 import { client, uploadImageAsset, type Sanity, type Upload } from './sanity.js';
 import { key } from './images.js';
+import { inlinePlacement } from './image-layout.js';
 
 const ASSET_ID = /^image-[a-f0-9]{40}-\d+x\d+-[a-z0-9]+$/;
 const PEXELS_PAGE = /^https:\/\/(?:www\.)?pexels\.com\/photo\/(?:[^/]*-)?(\d+)\/?$/;
@@ -60,9 +61,17 @@ export async function resolveImage(source: string, request: typeof fetch = fetch
   return { bytes: readFileSync(url), contentType, filename: basename(url) };
 }
 
-export async function useImage(file: string, source: string, opts: { alt: string; credit?: string; dryRun?: boolean }, api?: Sanity, request: typeof fetch = fetch, upload: Upload = uploadImageAsset) {
+type ImageUseResult = {
+  file: string; assetId: string | null; alt: string; credit: string; source?: string; wouldUpload?: boolean;
+  after?: string; status?: 'planned' | 'already_present' | 'inserted';
+};
+
+export async function useImage(file: string, source: string, opts: { alt: string; credit?: string; dryRun?: boolean; after?: string }, api?: Sanity, request: typeof fetch = fetch, upload: Upload = uploadImageAsset): Promise<ImageUseResult> {
   const alt = opts.alt.trim();
-  const draft = matter(readFileSync(file, 'utf8'));
+  const original = readFileSync(file, 'utf8');
+  const draft = matter(original);
+  const placement = opts.after === undefined ? undefined : inlinePlacement(draft.data, draft.content, opts.after);
+  if (placement && !original.endsWith(draft.content)) throw new Error('Could not locate the draft body');
   if (!alt) throw new ImageSafetyError('Alt text is required');
   if (alt.toLowerCase() === text(draft.data.title).toLowerCase()) throw new ImageSafetyError('Alt text repeats the title; describe what the image shows');
 
@@ -119,15 +128,24 @@ export async function useImage(file: string, source: string, opts: { alt: string
   credit ||= text(image.credit);
   if (!credit || UNCONFIRMED.test(credit)) throw new ImageSafetyError('Give a credit confirming the image can be used');
   api ??= client();
-  if (!image.assetId) {
+  const sha1 = image.bytes && createHash('sha1').update(image.bytes).digest('hex');
+  if (sha1) {
     // Sanity deduplicates uploads. Check the existing asset before sending matching bytes.
-    const sha1 = createHash('sha1').update(image.bytes!).digest('hex');
     const assets = await api.query<Asset[]>(`*[_type == "sanity.imageAsset" && sha1hash == $sha1]{${assetTags},creditLine}`, {sha1});
     if (assets.some(asset => permissionUnconfirmed(asset.tags) || UNCONFIRMED.test(text(asset.creditLine)))) throw new ImageSafetyError('Matching Sanity asset permission is unconfirmed');
     storedCredit = assets.map(asset => text(asset.creditLine)).find(Boolean) || storedCredit;
     keepStored();
   }
-  if (opts.dryRun) return { file, source, alt, credit, wouldUpload: !image.assetId, assetId: image.assetId || null };
+  const existing = placement?.assets.find(id => image.assetId ? id === image.assetId : id.startsWith(`image-${sha1}-`));
+  if (placement && existing) return {
+    file, source, alt, credit, after: placement.heading, assetId: existing, status: 'already_present',
+    ...(opts.dryRun && { wouldUpload: false }),
+  };
+  if (opts.dryRun) return {
+    file, source, alt, credit, wouldUpload: !image.assetId, assetId: image.assetId || null,
+    ...(placement && { after: placement.heading, status: 'planned' }),
+  };
+  if (placement && readFileSync(file, 'utf8') !== original) throw new Error('Draft changed while preparing the inline image; retry with the current draft');
   const assetId = image.assetId || await upload(image.bytes!, image.contentType!, image.filename!);
   const set: Record<string, unknown> = { altText: alt };
   if (image.sourceUrl) set.source = { name: new URL(image.sourceUrl).hostname.replace(/^www\./, ''), url: image.sourceUrl };
@@ -137,6 +155,21 @@ export async function useImage(file: string, source: string, opts: { alt: string
   if (saved && saved !== credit) {
     if (requestedCredit && requestedCredit !== saved) throw new ImageSafetyError('--credit must match the asset\'s stored credit');
     credit = saved;
+  }
+  if (placement) {
+    if (readFileSync(file, 'utf8') !== original) throw new Error('Draft changed while preparing the inline image; retry with the current draft');
+    const block = {
+      _type: 'image', _key: createHash('sha256').update(`${placement.heading}\0${assetId}`).digest('hex').slice(0, 12),
+      asset: { _type: 'reference', _ref: assetId }, alt, caption: credit,
+    };
+    const offset = original.length - draft.content.length + placement.offset;
+    const newline = draft.content.includes('\r\n') ? '\r\n' : '\n';
+    const before = original.slice(0, offset);
+    const after = original.slice(offset);
+    const separator = after.startsWith(newline + newline) ? '' : after.startsWith(newline) ? newline : newline + newline;
+    const json = JSON.stringify(block).replaceAll('-->', '--\\u003e');
+    writeFileSync(file, `${before}${newline}${newline}<!-- flyball:block ${json} -->${separator}${after}`);
+    return { file, assetId, alt, credit, after: placement.heading, status: 'inserted' };
   }
   draft.data.image = { asset: { _ref: assetId }, alt };
   draft.data.image_credit = credit;

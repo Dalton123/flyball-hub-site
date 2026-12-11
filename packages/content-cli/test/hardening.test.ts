@@ -74,6 +74,10 @@ test('deploy matches exact display title',async()=>{const result=await deploySta
 test('deploy fails when matching run fails',async()=>{await assert.rejects(deployStatus(true,1,'target',()=>JSON.stringify([{displayTitle:'deploy target',status:'completed',conclusion:'failure',url:'example'}])),/failure/)});
 test('deploy does not accept unrelated success',async()=>{await assert.rejects(deployStatus(false,1,'target',()=>JSON.stringify([{displayTitle:'deploy other',status:'completed',conclusion:'success'}])),/No matching/)});
 test('image selection excludes child-face hold',()=>{assert.equal(chooseAsset([{_id:'held',tags:['flyball','hold-child-face']},{_id:'safe',tags:['flyball']}],'flyball',['flyball'])._id,'safe')});
+test('image selection excludes a library asset tagged permission-unconfirmed', () => {
+  const assets = [{_id:'held', tags:['flyball',' Permission-Unconfirmed ']}, {_id:'cleared', tags:['flyball']}];
+  assert.equal(chooseAsset(assets, 'flyball', [])._id, 'cleared');
+});
 test('image selection requires all explicit tags',()=>{assert.equal(chooseAsset([{tags:['flyball']}],'flyball',['flyball','breed-border-collie']),undefined)});
 test('image selection prefers flyball',()=>{assert.equal(chooseAsset([{_id:'other',tags:['moment-hurdle-run']},{_id:'flyball',tags:['moment-hurdle-run','flyball']}],'dog',['moment-hurdle-run'])._id,'flyball')});
 test('image lookup uses library before stock',async()=>{const mock:Sanity={...api,async query<T>(){return [{_id:'x',tags:['flyball']}] as T}};const result=await pickImages('flyball',[],mock,(()=>{throw Error('unexpected stock call')}) as typeof fetch,{unsplash:'x'});assert.equal(result.source,'sanity')});
