@@ -1,6 +1,7 @@
 "use client";
 
 import { ExternalLinkIcon } from "lucide-react";
+import Link from "next/link";
 import { useEffect, useMemo, useRef, useState } from "react";
 
 import {
@@ -162,23 +163,31 @@ export function SponsorSupportStrip({
           )}
         </div>
 
-        <a
-          href={href}
-          target="_blank"
-          rel="sponsored noopener noreferrer"
-          onClick={() =>
-            trackSponsorEvent(
-              "sponsor_click",
-              value,
-              "sitewide_supporter",
-              "sitewide",
-            )
-          }
-          className="inline-flex min-h-11 shrink-0 items-center justify-center gap-2 rounded-md bg-primary px-4 py-2.5 text-sm font-bold text-primary-foreground transition-colors hover:bg-primary/90 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary focus-visible:ring-offset-2 focus-visible:ring-offset-[var(--field-warm)]"
-        >
-          {ctaLabel}
-          <ExternalLinkIcon className="size-4" aria-hidden="true" />
-        </a>
+        <div className="flex shrink-0 flex-col items-center gap-1 sm:flex-row sm:gap-5">
+          <a
+            href={href}
+            target="_blank"
+            rel="sponsored noopener noreferrer"
+            onClick={() =>
+              trackSponsorEvent(
+                "sponsor_click",
+                value,
+                "sitewide_supporter",
+                "sitewide",
+              )
+            }
+            className="inline-flex min-h-11 shrink-0 items-center justify-center gap-2 rounded-md bg-primary px-4 py-2.5 text-sm font-bold text-primary-foreground transition-colors hover:bg-primary/90 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary focus-visible:ring-offset-2 focus-visible:ring-offset-[var(--field-warm)]"
+          >
+            {ctaLabel}
+            <ExternalLinkIcon className="size-4" aria-hidden="true" />
+          </a>
+          <Link
+            href="/advertise"
+            className="inline-flex min-h-11 items-center text-sm font-semibold text-primary underline underline-offset-4 hover:text-foreground"
+          >
+            Advertise here
+          </Link>
+        </div>
       </div>
     </aside>
   );

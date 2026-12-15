@@ -12,7 +12,7 @@ interface SitemapPage {
 }
 
 const baseUrl = getBaseUrl();
-const supplementalIndexableSlugs = ["/blog/best-flirt-poles"];
+const supplementalIndexableSlugs = ["/advertise", "/blog/best-flirt-poles"];
 
 export default async function sitemap(): Promise<MetadataRoute.Sitemap> {
   const {

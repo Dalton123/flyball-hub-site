@@ -6,7 +6,7 @@ const app = ".next/server/app";
 const readJson = async (file) => JSON.parse(await readFile(file, "utf8"));
 const { routes } = await readJson(".next/prerender-manifest.json");
 
-const required = ["/", "/blog", "/find-a-team", "/pricing", "/contact", "/public-events"];
+const required = ["/", "/advertise", "/blog", "/find-a-team", "/pricing", "/contact", "/public-events"];
 for (const route of required) {
   if (!routes[route]) throw new Error(`Missing prerendered route: ${route}`);
 }

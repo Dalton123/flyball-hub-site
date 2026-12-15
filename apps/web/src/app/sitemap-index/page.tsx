@@ -75,6 +75,14 @@ export default async function SitemapIndexPage() {
                   Blog
                 </Link>
               </li>
+              <li>
+                <Link
+                  href="/advertise"
+                  className="text-primary hover:underline underline-offset-4"
+                >
+                  Advertise with Flyball Hub
+                </Link>
+              </li>
               {pages.map((page) => (
                 <li key={page.slug}>
                   <Link

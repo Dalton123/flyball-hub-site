@@ -173,7 +173,7 @@ function Footer({ data, settingsData }: FooterProps) {
   return (
     <footer className="sport-panel mt-0 pb-8 pt-16 text-primary-foreground md:pt-20">
       <section className="container mx-auto">
-        <div className="h-[500px] lg:h-auto">
+        <div>
           <div className="flex flex-col items-center justify-between gap-10 text-center lg:flex-row lg:text-left mx-auto max-w-7xl px-4 md:px-6">
             <div className="flex w-full max-w-96 shrink flex-col items-center justify-between gap-6 md:gap-8 lg:items-start">
               <div>
@@ -251,6 +251,9 @@ function Footer({ data, settingsData }: FooterProps) {
               </div>
               <ul className="flex flex-wrap justify-center gap-4 lg:justify-start">
                 {/* Footer nav links — keep in sync with sitemap */}
+                <li className="hover:text-secondary">
+                  <Link href="/advertise">Advertise with Flyball Hub</Link>
+                </li>
                 <li className="hover:text-secondary">
                   <Link href="/faqs">FAQs</Link>
                 </li>
