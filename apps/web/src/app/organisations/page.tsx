@@ -5,12 +5,14 @@ import { BackgroundPattern } from "@/components/elements/background-pattern";
 import { BreadcrumbJsonLd } from "@/components/json-ld";
 import { OrganisationGrid } from "@/components/organisation-grid";
 import { PageBuilder } from "@/components/pagebuilder";
+import { getShareImageUrl } from "@/lib/sanity/client";
 import { sanityFetch } from "@/lib/sanity/live";
 import { queryOrganisationIndexPageData } from "@/lib/sanity/query";
 import { getSEOMetadata } from "@/lib/seo";
 import type { OrganisationCardData } from "@/types";
 
 interface OrganisationIndexData {
+  seoImage?: { asset?: { _ref?: string } | null } | null;
   _id: string;
   _type: string;
   title: string | null;
@@ -41,6 +43,7 @@ export async function generateMetadata(): Promise<Metadata> {
     slug: data?.slug ?? "/organisations",
     contentId: data?._id,
     contentType: data?._type,
+    ogImageUrl: getShareImageUrl(data?.seoImage),
     seoNoIndex: data?.seoNoIndex ?? false,
     pageType: "website",
     keywords: [

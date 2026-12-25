@@ -6,12 +6,14 @@ import { BreedTraits } from "@/components/breed-traits";
 import { BackgroundPattern } from "@/components/elements/background-pattern";
 import { BreadcrumbJsonLd } from "@/components/json-ld";
 import { PageBuilder } from "@/components/pagebuilder";
+import { getShareImageUrl } from "@/lib/sanity/client";
 import { sanityFetch } from "@/lib/sanity/live";
 import { queryBreedIndexPageData } from "@/lib/sanity/query";
 import { getSEOMetadata } from "@/lib/seo";
 import type { BreedCardData } from "@/types";
 
 interface BreedIndexData {
+  seoImage?: { asset?: { _ref?: string } | null } | null;
   _id: string;
   _type: string;
   title: string | null;
@@ -41,6 +43,7 @@ export async function generateMetadata(): Promise<Metadata> {
     slug: data?.slug ?? "/breeds",
     contentId: data?._id,
     contentType: data?._type,
+    ogImageUrl: getShareImageUrl(data?.seoImage),
     pageType: "website",
     keywords: [
       "flyball breeds",
