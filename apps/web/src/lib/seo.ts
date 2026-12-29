@@ -53,9 +53,13 @@ const siteConfig: SiteConfig = {
   ],
 };
 
+// Branded 1200x630 card for pages without a picture of their own.
+const DEFAULT_SHARE_IMAGE =
+  "https://cdn.sanity.io/images/5dgblz32/production/7b50622f54181326d62cef0bb2b2759078b1b96c-1536x1024.webp?w=1200&h=630&fit=fill&bg=fbf2d6&fm=jpg&q=85";
+
 function generateOgImageUrl(params: OgImageParams = {}): string {
   if (process.env.NEXT_PUBLIC_STATIC_SITE === "true") {
-    return `${getBaseUrl()}/Flyball-Hub-Logo.png`;
+    return DEFAULT_SHARE_IMAGE;
   }
 
   const { type, id } = params;
@@ -127,8 +131,6 @@ export function getSEOMetadata(page: PageSeoData = {}): Metadata {
       type: contentType,
       id: contentId,
     });
-  const usesStaticOgLogo =
-    process.env.NEXT_PUBLIC_STATIC_SITE === "true" && !ogImageUrl;
 
   const fullTitle =
     defaultTitle === siteConfig.title ||
@@ -163,8 +165,8 @@ export function getSEOMetadata(page: PageSeoData = {}): Metadata {
       images: [
         {
           url: ogImage,
-          width: usesStaticOgLogo ? 700 : 1200,
-          height: usesStaticOgLogo ? 700 : 630,
+          width: 1200,
+          height: 630,
           alt: defaultTitle,
           secureUrl: ogImage,
         },

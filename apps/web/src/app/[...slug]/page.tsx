@@ -4,7 +4,7 @@ import { notFound } from "next/navigation";
 import { PageBuilder } from "@/components/pagebuilder";
 import { ChristmasPremiumOffer } from "@/components/sections/christmas-premium-offer";
 import { getMarketingPageTitle } from "@/lib/marketing-page-title";
-import { client } from "@/lib/sanity/client";
+import { client, getShareImageUrl } from "@/lib/sanity/client";
 import { sanityFetch } from "@/lib/sanity/live";
 import { querySlugPageData, querySlugPagePaths } from "@/lib/sanity/query";
 import { getSEOMetadata } from "@/lib/seo";
@@ -81,6 +81,7 @@ export async function generateMetadata({
           slug: pageData?.slug,
           contentId: pageData?._id,
           contentType: pageData?._type,
+          ogImageUrl: getShareImageUrl(pageData?.seoImage, pageData?.image),
         }
       : {},
   );

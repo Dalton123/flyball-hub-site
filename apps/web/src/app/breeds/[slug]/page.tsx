@@ -3,7 +3,11 @@ import { notFound } from "next/navigation";
 import { Breadcrumbs } from "@/components/breadcrumbs";
 import { BreedPage } from "@/components/breed-page";
 import { BreadcrumbJsonLd } from "@/components/json-ld";
-import { client } from "@/lib/sanity/client";
+import {
+  client,
+  getShareImageUrl,
+  type ShareImageSource,
+} from "@/lib/sanity/client";
 import { sanityFetch } from "@/lib/sanity/live";
 import { queryBreedBySlug, queryBreedPaths } from "@/lib/sanity/query";
 import { getSEOMetadata } from "@/lib/seo";
@@ -48,6 +52,7 @@ export async function generateMetadata({
   const seoData = data as BreedPageData & {
     seoTitle?: string;
     seoDescription?: string;
+    seoImage?: ShareImageSource;
   };
 
   return getSEOMetadata({
@@ -58,6 +63,7 @@ export async function generateMetadata({
     slug: data.slug ?? undefined,
     contentId: data._id,
     contentType: data._type ?? undefined,
+    ogImageUrl: getShareImageUrl(seoData.seoImage, data.image),
     pageType: "article",
   });
 }
@@ -87,7 +93,10 @@ export default async function BreedSlugPage({
   return (
     <>
       <BreadcrumbJsonLd items={breadcrumbs} />
-      <Breadcrumbs items={breadcrumbs} className="container mx-auto px-4 pt-8 pb-4" />
+      <Breadcrumbs
+        items={breadcrumbs}
+        className="container mx-auto px-4 pt-8 pb-4"
+      />
       <BreedPage breed={data} />
     </>
   );

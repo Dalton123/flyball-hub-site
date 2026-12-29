@@ -2,7 +2,7 @@ import { notFound } from "next/navigation";
 
 import { BlogCard, BlogHeader, FeaturedBlogCard } from "@/components/blog-card";
 import { PageBuilder } from "@/components/pagebuilder";
-import { client } from "@/lib/sanity/client";
+import { client, getShareImageUrl } from "@/lib/sanity/client";
 import { queryBlogIndexPageData } from "@/lib/sanity/query";
 import type { QueryBlogIndexPageDataResult } from "@/lib/sanity/sanity.types";
 import { getSEOMetadata } from "@/lib/seo";
@@ -23,6 +23,7 @@ export async function generateMetadata() {
           slug: result?.slug,
           contentId: result?._id,
           contentType: result?._type,
+          ogImageUrl: getShareImageUrl(result?.seoImage),
         }
       : {},
   );

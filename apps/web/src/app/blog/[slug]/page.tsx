@@ -12,7 +12,7 @@ import {
   ItemListJsonLd,
 } from "@/components/json-ld";
 import { RelatedPosts } from "@/components/related-posts";
-import { client } from "@/lib/sanity/client";
+import { client, getShareImageUrl } from "@/lib/sanity/client";
 import { sanityFetch } from "@/lib/sanity/live";
 import {
   queryBlogPaths,
@@ -86,6 +86,7 @@ export async function generateMetadata({
           slug: data?.slug,
           contentId: data?._id,
           contentType: data?._type,
+          ogImageUrl: getShareImageUrl(data?.seoImage, data?.image),
           pageType: "article",
           // Article-specific properties for Open Graph
           publishedTime: data?.publishedAt ?? data?._createdAt,

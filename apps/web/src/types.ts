@@ -142,5 +142,6 @@ export interface OrganisationPageData extends OrganisationCardData {
   richText: SanityRichTextProps;
   seoTitle?: string | null;
   seoDescription?: string | null;
+  seoImage?: { asset?: { _ref?: string } | null } | null;
   seoNoIndex?: boolean | null;
 }

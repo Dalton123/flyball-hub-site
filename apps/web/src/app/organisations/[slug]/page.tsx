@@ -3,7 +3,7 @@ import { notFound } from "next/navigation";
 import { Breadcrumbs } from "@/components/breadcrumbs";
 import { BreadcrumbJsonLd } from "@/components/json-ld";
 import { OrganisationPage } from "@/components/organisation-page";
-import { client } from "@/lib/sanity/client";
+import { client, getShareImageUrl } from "@/lib/sanity/client";
 import { sanityFetch } from "@/lib/sanity/live";
 import {
   queryOrganisationBySlug,
@@ -49,6 +49,7 @@ export async function generateMetadata({
     slug: data.slug ?? undefined,
     contentId: data._id,
     contentType: data._type,
+    ogImageUrl: getShareImageUrl(data.seoImage, data.heroImage),
     seoNoIndex: data.seoNoIndex ?? false,
     pageType: "website",
   });
