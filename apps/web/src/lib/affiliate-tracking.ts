@@ -49,6 +49,59 @@ export function isTrackableAffiliateLink(
   }
 }
 
+const AMAZON_HOST = /(^|\.)amazon\.(com?\.)?[a-z]{2,3}$/;
+
+/** An Amazon link earns commission when it carries an Associates tag. */
+export function isAmazonAffiliateUrl(href: string | undefined): boolean {
+  if (!href) return false;
+  try {
+    const url = new URL(href);
+    return AMAZON_HOST.test(url.hostname) && url.searchParams.has("tag");
+  } catch {
+    return false;
+  }
+}
+
+/**
+ * Fills in the affiliate details editors rarely set by hand on Amazon links.
+ * Details set in Sanity win.
+ */
+export function withAmazonAffiliateDefaults(
+  candidate: AffiliateLinkCandidate,
+): AffiliateLinkCandidate {
+  if (!isAmazonAffiliateUrl(candidate.href)) return candidate;
+  return {
+    href: candidate.href,
+    isAffiliate: true,
+    affiliateProgram: candidate.affiliateProgram || "amazon-associates",
+    affiliateMerchant: candidate.affiliateMerchant || "Amazon UK",
+    affiliatePlacementId: candidate.affiliatePlacementId || "inline",
+  };
+}
+
+interface DisclosureBlock {
+  children?: { text?: string }[] | null;
+  markDefs?: { href?: string | null; isAffiliate?: boolean | null }[] | null;
+}
+
+/** True when a post has paid links but its own copy never says so. */
+export function needsAffiliateDisclosure(
+  blocks: readonly unknown[] | null | undefined,
+): boolean {
+  let hasAffiliateLink = false;
+  for (const block of (blocks ?? []) as DisclosureBlock[]) {
+    const text = (block.children ?? []).map((c) => c.text ?? "").join("");
+    if (/affiliate links?|commission|amazon associate/i.test(text))
+      return false;
+    hasAffiliateLink ||= (block.markDefs ?? []).some(
+      (mark) =>
+        mark.isAffiliate === true ||
+        isAmazonAffiliateUrl(mark.href ?? undefined),
+    );
+  }
+  return hasAffiliateLink;
+}
+
 export interface ExternalLinkRelInput {
   isAffiliate: boolean;
   openInNewTab: boolean;

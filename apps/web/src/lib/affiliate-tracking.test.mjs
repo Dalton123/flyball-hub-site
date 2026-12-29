@@ -5,7 +5,9 @@ import {
   buildAffiliateClickEvent,
   getExternalLinkRel,
   isTrackableAffiliateLink,
+  needsAffiliateDisclosure,
   trackAffiliateClick,
+  withAmazonAffiliateDefaults,
 } from "./affiliate-tracking.ts";
 
 test("builds a complete affiliate click event", () => {
@@ -97,4 +99,42 @@ test("does not send malformed affiliate URLs", () => {
 
   assert.equal(sent, false);
   assert.deepEqual(calls, []);
+});
+
+const amazon = "https://www.amazon.co.uk/s?k=tug+toy&tag=flyballhub-21";
+
+test("treats a tagged Amazon link as a trackable affiliate link", () => {
+  assert.equal(
+    isTrackableAffiliateLink(withAmazonAffiliateDefaults({ href: amazon })),
+    true,
+  );
+  const own = withAmazonAffiliateDefaults({
+    href: amazon,
+    affiliatePlacementId: "hero",
+  });
+  assert.equal(own.affiliatePlacementId, "hero");
+});
+
+test("leaves untagged, lookalike and internal links alone", () => {
+  for (const href of [
+    "https://www.amazon.co.uk/dp/B000",
+    "https://amazon.co.uk.example.com/?tag=x",
+    "https://notamazon.com/?tag=x",
+    "/blog/training",
+    undefined,
+  ]) {
+    assert.equal(
+      isTrackableAffiliateLink(withAmazonAffiliateDefaults({ href })),
+      false,
+    );
+  }
+});
+
+test("asks for a disclosure only when paid links go unmentioned", () => {
+  const linked = { children: [{ text: "Tug" }], markDefs: [{ href: amazon }] };
+  const line = { children: [{ text: "We may earn a small commission." }] };
+  assert.equal(needsAffiliateDisclosure([linked]), true);
+  assert.equal(needsAffiliateDisclosure([linked, line]), false);
+  assert.equal(needsAffiliateDisclosure([{ _type: "image" }]), false);
+  assert.equal(needsAffiliateDisclosure(null), false);
 });
