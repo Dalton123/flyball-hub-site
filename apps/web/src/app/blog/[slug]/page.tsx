@@ -12,6 +12,7 @@ import {
   ItemListJsonLd,
 } from "@/components/json-ld";
 import { RelatedPosts } from "@/components/related-posts";
+import { needsAffiliateDisclosure } from "@/lib/affiliate-tracking";
 import { client, getShareImageUrl } from "@/lib/sanity/client";
 import { sanityFetch } from "@/lib/sanity/live";
 import {
@@ -204,6 +205,17 @@ export default async function BlogSlugPage({
                 className="rounded-lg h-auto w-full"
               />
             </div>
+          )}
+          {needsAffiliateDisclosure(richText) && (
+            <p className="mb-6 text-sm italic text-muted-foreground">
+              This post contains affiliate links, so we may earn a commission at
+              no extra cost to you. As an Amazon Associate, Flyball Hub earns
+              from qualifying purchases. Read{" "}
+              <Link href="/affiliate-disclosure" className="underline">
+                how we use affiliate links
+              </Link>
+              .
+            </p>
           )}
           <RichText richText={richText ?? []} />
         </main>

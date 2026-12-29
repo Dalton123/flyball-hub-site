@@ -14,6 +14,7 @@ import {
   isTrackableAffiliateLink,
   trackAffiliateClick,
   type GtagEventSender,
+  withAmazonAffiliateDefaults,
 } from "@/lib/affiliate-tracking";
 import { parseChildrenToSlug } from "@/utils";
 
@@ -204,13 +205,14 @@ const components: Partial<PortableTextReactComponents> = {
       }
       if (!hasRenderableChildren(children)) return null;
 
-      const isTrackedAffiliate = isTrackableAffiliateLink({
+      const affiliate = withAmazonAffiliateDefaults({
         href: value.href,
         isAffiliate: value.isAffiliate,
         affiliateProgram: value.affiliateProgram,
         affiliateMerchant: value.affiliateMerchant,
         affiliatePlacementId: value.affiliatePlacementId,
       });
+      const isTrackedAffiliate = isTrackableAffiliateLink(affiliate);
 
       return (
         <Link
@@ -223,14 +225,15 @@ const components: Partial<PortableTextReactComponents> = {
             openInNewTab: value.openInNewTab === true,
           })}
           onClick={() => {
-            if (!isTrackedAffiliate) return;
+            if (!isTrackableAffiliateLink(affiliate)) return;
 
             const gtag = (window as Window & { gtag?: GtagEventSender }).gtag;
             trackAffiliateClick(gtag, {
-              affiliateProgram: value.affiliateProgram,
-              affiliateMerchant: value.affiliateMerchant,
-              affiliatePlacementId: value.affiliatePlacementId,
-              linkText: linkText(children).trim() || value.affiliateMerchant,
+              affiliateProgram: affiliate.affiliateProgram,
+              affiliateMerchant: affiliate.affiliateMerchant,
+              affiliatePlacementId: affiliate.affiliatePlacementId,
+              linkText:
+                linkText(children).trim() || affiliate.affiliateMerchant,
               linkUrl: value.href,
               pagePath: window.location.pathname,
             });
